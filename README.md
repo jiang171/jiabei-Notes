@@ -1,6 +1,5 @@
 ﻿<div align="center">
 
-![banner](images/banner.png)
 
 # 📝 桌面备忘录 Desktop Memo
 
@@ -153,10 +152,10 @@ DesktopMemo/
 
 <div align="center">
 
-![banner](images/banner.png)
 
 **Made with ❤️ by [江加贝](https://github.com/your-username)**
 
 </div>
+
 
 

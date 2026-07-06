@@ -37,3 +37,6 @@ desktop.ini
 venv/
 .env
 .venv/
+
+# === 媒体素材（非运行必需） ===
+images/
