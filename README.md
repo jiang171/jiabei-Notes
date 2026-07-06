@@ -2,10 +2,9 @@
 
 ![banner](images/banner.png)
 
+# 📝 加贝备忘录 Jiabei Notes
 
-# 📝 桌面备忘录 Desktop Memo
-
-**一个简洁、美观、强大的桌面备忘录工具 — A sleek desktop memo app built with PySide6**
+**练手自用的桌面备忘录工具 — A personal memo app built with PySide6**
 
 [![Python](https://img.shields.io/badge/Python-3.12-blue.svg)]()
 [![PySide6](https://img.shields.io/badge/PySide6-6.10-green.svg)]()
@@ -18,9 +17,9 @@
 
 ## 📖 项目简介 | Introduction
 
-**中文** | 桌面备忘录是一款基于 Python 和 PySide6 开发的 Windows 桌面工具。它采用透明无边框窗口设计，支持任务分类管理、时间提醒、系统托盘、全局快捷键等功能，帮助你高效管理日常事务。
+**中文** | 加贝备忘录是一款基于 Python 和 PySide6 开发的练手自用工具。它采用透明无边框窗口设计，支持任务分类管理、时间提醒、系统托盘、全局快捷键等功能，帮助你高效管理日常事务。
 
-**English** | Desktop Memo is a Windows desktop tool built with Python and PySide6. It features a transparent borderless window, task categorization, time reminders, system tray integration, and global hotkeys to help you manage your tasks efficiently.
+**English** | Jiabei Notes is a personal practice tool built with Python and PySide6. It features a transparent borderless window, task categorization, time reminders, system tray integration, and global hotkeys to help you manage daily tasks efficiently.
 
 ---
 
@@ -28,16 +27,16 @@
 
 | 功能 | 说明 |
 |------|------|
-| 🪟 **透明无边框窗口** | 极简界面，透明度可调，Windows 毛玻璃效果 |
-| 📂 **任务分类** | 全部 / 待办 / 便签 / 工作 / 生活，支持自定义分类 |
-| ⏰ **时间提醒** | 到期自动抖动 + 颜色变化提醒 |
-| ♻️ **回收站** | 完成任务进入回收站，24小时自动清理 |
-| 🎬 **折叠动画** | 窗口可折叠为小图标，吸附屏幕边缘 |
-| 🐾 **动态宠物** | 折叠后显示可爱动态角色（"加贝" 或 Codex Pet） |
-| 🎯 **全局快捷键** | `Ctrl+Alt+M` 快速折叠 / 展开 |
-| 🔄 **开机自启** | 支持设置开机自动启动 |
-| 📌 **任务置顶** | 双击任务即可置顶 |
-| ✏️ **内联编辑** | 点击编辑按钮直接修改任务内容 |
+| 🪟 **透明无边框窗口** | 极简界面，Windows 毛玻璃效果，透明度滑动条可调 |
+| 🐾 **动态折叠宠物** | 窗口折叠为小图标吸附边缘，支持**加贝**角色动画或 **Codex Pet** 精灵表 |
+| 📂 **任务分类管理** | 全部 / 待办 / 便签 / 工作 / 生活，支持自定义分类 |
+| ⏰ **到期抖动提醒** | 设置截止时间，到期窗口抖动 + 背景色变化提醒 |
+| ♻️ **回收站机制** | 完成任务进入回收站，24 小时自动清除 |
+| 📌 **任务置顶** | 双击任务卡片即可置顶到列表首位 |
+| ✏️ **内联编辑** | 点击编辑按钮直接在卡片内修改内容，支持自动换行 |
+| 🎯 **全局快捷键** | `Ctrl+Alt+M` 快速折叠 / 展开窗口 |
+| 🔄 **开机自启** | 设置面板一键开关开机自启动 |
+| 🖼️ **宠物大小调节** | 设置面板拖动滑块调节折叠宠物大小（60%–180%） |
 
 ---
 
@@ -46,32 +45,25 @@
 ### 前置要求 | Prerequisites
 
 - Python 3.12+
-- Windows 10 / 11 （毛玻璃效果需要 Windows 10 1803+）
+- Windows 10 / 11（毛玻璃效果需 Windows 10 1803+）
 
-### 安装 | Installation
+### 安装运行 | Install & Run
 
 ```bash
-# 克隆仓库
-git clone https://github.com/your-username/DesktopMemo.git
-cd DesktopMemo
-
-# 安装依赖
+git clone https://github.com/jiang171/jiabei-Notes.git
+cd jiabei-Notes
 pip install -r requirements.txt
-
-# 运行
 python src/main.py
 ```
 
-### 打包为可执行文件 | Build Executable
+### 打包构建 | Build Executable
 
 ```bash
 pip install pyinstaller
 pyinstaller 备忘录.spec
-# 或
-pyinstaller DesktopMemo.spec
 ```
 
-构建产物在 `dist/` 目录。
+产物在 `dist/` 目录。
 
 ---
 
@@ -81,11 +73,11 @@ pyinstaller DesktopMemo.spec
 |------|------|
 | 添加任务 | 点击底部 "+ 添加备忘录" 按钮 |
 | 完成任务 | 点击任务左侧复选框 |
-| 编辑任务 | 点击任务右侧编辑按钮 |
-| 折叠/展开 | 点击右上角 "—" 按钮 或 `Ctrl+Alt+M` |
+| 编辑任务 | 点击任务右侧 ✏️ 编辑按钮 |
+| 折叠 / 展开 | 点击右上角 "—" 按钮 或 `Ctrl+Alt+M` |
 | 调节透明度 | 拖动顶部滑动条 |
-| 查看回收站 | 点击底部 🗑️ 回收站按钮 |
-| 设置 | 点击 ⚙️ 齿轮图标（开机自启、宠物样式） |
+| 查看回收站 | 点击底部 🗑️ 按钮 |
+| 打开设置 | 点击 ⚙️ 齿轮图标（开机自启、宠物样式与大小） |
 | 任务置顶 | 双击任务卡片 |
 
 ---
@@ -93,24 +85,27 @@ pyinstaller DesktopMemo.spec
 ## 🏗️ 项目结构 | Project Structure
 
 ```
-DesktopMemo/
+jiabei-Notes/
 ├── src/
 │   ├── main.py                 # 程序入口
 │   ├── data_manager.py         # 数据管理 (JSON 存储)
-│   ├── utils.py                # 工具函数 (开机自启)
+│   ├── utils.py                # 工具函数 (开机自启注册表)
 │   └── ui/
-│       ├── main_window.py      # 主窗口逻辑 (~1200行)
-│       ├── task_item.py        # 任务项组件
+│       ├── main_window.py      # 主窗口逻辑（~1200 行）
+│       ├── task_item.py        # 任务列表项组件
 │       ├── elided_label.py     # 多行省略文本标签
 │       ├── recycle_bin.py      # 回收站对话框
-│       ├── settings_dialog.py  # 设置对话框
-│       ├── acrylic.py          # Windows 毛玻璃效果
+│       ├── settings_dialog.py  # 设置面板
+│       ├── acrylic.py          # Windows 毛玻璃 API
 │       └── icons.py            # SVG 图标渲染系统
-├── tasks.example.json          # 数据格式示例
+├── images/
+│   └── banner.png              # README 横板海报
+├── pets/lu-siyu/               # 宠物精灵表素材
 ├── icon.png                    # 应用图标
 ├── requirements.txt            # Python 依赖
+├── tasks.example.json          # 数据格式示例
 ├── 备忘录.spec                 # PyInstaller 打包配置
-├── DesktopMemo.spec            # PyInstaller 打包配置 (英文名)
+├── DesktopMemo.spec            # PyInstaller 打包配置（英文名）
 ├── LICENSE                     # MIT 许可证
 ├── .gitignore
 └── .gitattributes
@@ -132,17 +127,13 @@ DesktopMemo/
 
 ## 🤝 贡献指南 | Contributing
 
-欢迎贡献代码、提交 Issue 或建议！
-
 1. Fork 本仓库
 2. 创建特性分支 (`git checkout -b feature/your-feature`)
 3. 提交改动 (`git commit -m "feat: add your feature"`)
 4. 推送到分支 (`git push origin feature/your-feature`)
 5. 创建 Pull Request
 
-### 开发约定 | Conventions
-
-为避免代码合并冲突，`tasks.json` 已被 `.gitignore` 排除。首次运行程序会自动创建。如需参考数据格式，见 `tasks.example.json`。
+> `tasks.json` 已被 `.gitignore` 排除，首次运行程序会自动创建。数据格式参考 `tasks.example.json`。
 
 ---
 
@@ -154,13 +145,6 @@ DesktopMemo/
 
 <div align="center">
 
-![banner](images/banner.png)
-
-
-**Made with ❤️ by [江加贝](https://github.com/your-username)**
+**Made with ❤️ by [江加贝](https://github.com/jiang171)**
 
 </div>
-
-
-
-
