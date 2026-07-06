@@ -1,0 +1,39 @@
+﻿# === Python ===
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+.python-version
+
+# === PyInstaller 构建输出 ===
+build/
+dist/
+
+# === 个人数据 & 备份文件 ===
+tasks.json
+tasks.json.bak*
+*.bak
+*.tmp
+
+# === 发布包（编译产物体积大，建议 Release 页面分发） ===
+release/
+
+# === IDE / 编辑器 ===
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.vs/
+
+# === 操作系统 ===
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# === 虚拟环境 ===
+venv/
+.env
+.venv/

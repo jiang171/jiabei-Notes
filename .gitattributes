@@ -1,0 +1,20 @@
+﻿# Auto detect text files and perform LF normalization
+* text=auto
+
+# Python source
+*.py text diff=python
+
+# JSON files
+*.json text
+
+# Markdown
+*.md text
+
+# SVG
+*.svg text
+
+# Binary files
+*.png binary
+*.ico binary
+*.webp binary
+*.exe binary
