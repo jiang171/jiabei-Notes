@@ -1,5 +1,7 @@
 ﻿<div align="center">
 
+![banner](images/banner.png)
+
 # 📝 桌面备忘录 Desktop Memo
 
 **一个简洁、美观、强大的桌面备忘录工具 — A sleek desktop memo app built with PySide6**
@@ -151,7 +153,10 @@ DesktopMemo/
 
 <div align="center">
 
+![banner](images/banner.png)
+
 **Made with ❤️ by [江加贝](https://github.com/your-username)**
 
 </div>
+
 
