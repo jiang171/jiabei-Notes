@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>陆思妤 · 元气Q版桌宠素材预览 (dsh-whale-musume 风格)</title>
+  <style>
+    :root {
+      --bg-warm: #FFF8EE;
+      --border-warm: rgba(111, 78, 55, 0.2);
+      --brown-main: #8B5A2B;
+      --brown-dark: #4B3326;
+      --brown-soft: #7A5A42;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #F6ECE0;
+      color: var(--brown-dark);
+      padding: 28px;
+      min-height: 100vh;
+    }
+    .header {
+      max-width: 1120px;
+      margin: 0 auto 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      background: var(--bg-warm);
+      padding: 18px 24px;
+      border-radius: 16px;
+      border: 1px solid var(--border-warm);
+      box-shadow: 0 6px 20px rgba(75, 51, 38, 0.06);
+    }
+    .header h1 {
+      font-size: 20px;
+      color: var(--brown-dark);
+    }
+    .header p {
+      font-size: 13px;
+      color: var(--brown-soft);
+      margin-top: 4px;
+    }
+    .bg-switcher {
+      display: flex;
+      gap: 8px;
+    }
+    .bg-btn {
+      padding: 7px 14px;
+      border-radius: 20px;
+      border: 1px solid var(--border-warm);
+      background: #fff;
+      color: var(--brown-dark);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.2s;
+    }
+    .bg-btn.active, .bg-btn:hover {
+      background: var(--brown-main);
+      color: #fff;
+      border-color: var(--brown-main);
+    }
+
+    /* Interactive Stage */
+    .stage-card {
+      max-width: 1120px;
+      margin: 0 auto 28px;
+      background: var(--bg-warm);
+      border-radius: 16px;
+      border: 1px solid var(--border-warm);
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 24px;
+      box-shadow: 0 8px 24px rgba(75, 51, 38, 0.06);
+    }
+    .pet-viewport {
+      height: 360px;
+      border-radius: 14px;
+      border: 1px solid var(--border-warm);
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      transition: background 0.25s;
+    }
+    .bg-mode-warm { background: radial-gradient(circle at 50% 60%, #FFFDF9 0%, #F3E2CC 100%); }
+    .bg-mode-dark { background: #1E1E24; }
+    .bg-mode-checker {
+      background-image:
+        linear-gradient(45deg, #e2d9ce 25%, transparent 25%),
+        linear-gradient(-45deg, #e2d9ce 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #e2d9ce 75%),
+        linear-gradient(-45deg, transparent 75%, #e2d9ce 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+      background-color: #f9f4ee;
+    }
+
+    .speech-bubble {
+      position: absolute;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(255, 248, 238, 0.96);
+      border: 1.5px solid #C28A45;
+      color: var(--brown-dark);
+      padding: 8px 14px;
+      border-radius: 14px;
+      font-size: 13px;
+      width: max-content;
+      max-width: 90%;
+      text-align: center;
+      box-shadow: 0 4px 12px rgba(139, 90, 43, 0.15);
+      z-index: 5;
+      animation: popIn 0.25s ease-out;
+    }
+    .speech-bubble::after {
+      content: "";
+      position: absolute;
+      bottom: -7px;
+      left: 50%;
+      transform: translateX(-50%) rotate(45deg);
+      width: 11px;
+      height: 11px;
+      background: rgba(255, 248, 238, 0.96);
+      border-right: 1.5px solid #C28A45;
+      border-bottom: 1.5px solid #C28A45;
+    }
+
+    .pet-sprite {
+      width: 240px;
+      height: 240px;
+      object-fit: contain;
+      margin-top: 42px;
+      cursor: pointer;
+      filter: drop-shadow(0 6px 14px rgba(75, 51, 38, 0.16));
+      animation: breathe 3.2s ease-in-out infinite;
+      transition: transform 0.2s ease;
+      user-select: none;
+    }
+    .pet-sprite:hover {
+      transform: scale(1.05) translateY(-4px);
+    }
+
+    @keyframes breathe {
+      0%, 100% { transform: translateY(0px) scale(1); }
+      50% { transform: translateY(-6px) scale(1.015, 0.99); }
+    }
+    @keyframes popIn {
+      from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.92); }
+      to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    }
+
+    .controls-panel {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .state-buttons {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .state-btn {
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-warm);
+      background: #FFFDF9;
+      color: var(--brown-dark);
+      font-size: 13px;
+      font-weight: bold;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.18s;
+    }
+    .state-btn span {
+      display: block;
+      font-size: 11px;
+      font-weight: normal;
+      color: var(--brown-soft);
+      margin-top: 3px;
+    }
+    .state-btn.active, .state-btn:hover {
+      background: var(--brown-main);
+      color: #fff;
+      border-color: var(--brown-main);
+    }
+    .state-btn.active span, .state-btn:hover span {
+      color: rgba(255, 248, 238, 0.85);
+    }
+
+    /* Grid Gallery */
+    .gallery {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--bg-warm);
+      border-radius: 14px;
+      border: 1px solid var(--border-warm);
+      overflow: hidden;
+      box-shadow: 0 4px 14px rgba(75, 51, 38, 0.05);
+    }
+    .card-preview {
+      height: 240px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      border-bottom: 1px solid var(--border-warm);
+    }
+    .card-preview img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .card-info {
+      padding: 12px 16px;
+    }
+    .card-info h3 {
+      font-size: 15px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: normal;
+      background: rgba(139, 90, 43, 0.12);
+      color: var(--brown-main);
+      padding: 2px 8px;
+      border-radius: 10px;
+    }
+    .card-info p {
+      font-size: 12px;
+      color: var(--brown-soft);
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>🐾 陆思妤 · 元气Q版桌宠素材包预览</h1>
+      <p>参考 <code>dsh-whale-musume</code> 规范制作 · 512×512 透明 WebP / PNG 双格式 · 支持呼吸微动效与气泡台词联动</p>
+    </div>
+    <div class="bg-switcher">
+      <button class="bg-btn active" onclick="setBg('bg-mode-checker', this)">透明棋盘格</button>
+      <button class="bg-btn" onclick="setBg('bg-mode-warm', this)">备忘录暖色底</button>
+      <button class="bg-btn" onclick="setBg('bg-mode-dark', this)">深色桌面底</button>
+    </div>
+  </div>
+
+  <div class="stage-card">
+    <div id="mainViewport" class="pet-viewport bg-mode-checker">
+      <div id="speechBubble" class="speech-bubble">今天也有我陪着你一起努力哦～</div>
+      <img id="mainSprite" class="pet-sprite" src="assets/idle.webp" alt="陆思妤" onclick="cycleQuote()" title="点击切换台词" />
+    </div>
+    <div class="controls-panel">
+      <div>
+        <h2 style="font-size: 16px;">交互动作 & 状态预览（点击切换姿态，点击小人切换台词）</h2>
+        <div id="stateButtons" class="state-buttons"></div>
+      </div>
+      <p style="font-size: 12px; color: var(--brown-soft); margin-top: 14px;">
+        💡 素材目录：<code>pets/lu-siyu-moe/assets/*.webp</code> &amp; <code>*.png</code>，配置文件：<code>pets/lu-siyu-moe/pet_manifest.json</code>
+      </p>
+    </div>
+  </div>
+
+  <div id="gallery" class="gallery"></div>
+
+  <script>
+    const STATES = [
+      { id: "idle", label: "01. 日常待机", desc: "微歪头轻扶斜挎包带，温柔安静陪伴", quotes: ["今天也有我陪着你一起努力哦～", "累了的话，随时记在备忘录里交给我就好。", "（轻轻推了推眼镜）今天的计划进展顺利吗？"] },
+      { id: "idle_cheek", label: "01b. 待机托腮", desc: "单手萌袖托腮微笑，温柔注视", quotes: ["一直在看着你认真工作的样子呢～", "有什么突然想到的灵感，快记下来吧！"] },
+      { id: "peek", label: "02. 边缘探头 (左)", desc: "从屏幕左边缘或窗口后悄悄探头观察", quotes: ["盯——有没有忘记什么待办呀？", "悄悄看看你有没有在认真干活～", "需要我出来帮你记点什么吗？"] },
+      { id: "peek_right", label: "02b. 边缘探头 (右)", desc: "从屏幕右边缘悄悄探头观察", quotes: ["盯——有没有忘记什么待办呀？", "悄悄看看你有没有在认真干活～", "需要我出来帮你记点什么吗？"] },
+      { id: "working", label: "03. 抱电脑工作", desc: "抱着笔记本电脑专注敲字陪伴办公", quotes: ["专注模式启动！我们一起把任务清掉吧～", "哒哒哒……我也在认真整理笔记呢！", "保持节奏，你专注的样子超棒的！"] },
+      { id: "petting", label: "04. 摸头害羞", desc: "被摸头时眯起眼睛脸红害羞", quotes: ["唔……头发要被揉乱啦，不过很温暖呢～", "嘿嘿，再摸一下下也可以哦……", "好感度 +1！今天也充满干劲啦～"] },
+      { id: "happy", label: "05. 完成任务欢呼", desc: "勾选完成备忘录任务时比耶庆祝", quotes: ["太棒啦！又搞定了一项任务，给你贴朵小红花！", "耶～我就知道你一定可以准时完成的！", "清空待办的感觉是不是超级爽！"] },
+      { id: "remind", label: "06. 逾期委屈提醒", desc: "任务到期时举着小便签委屈提醒", quotes: ["呜……有一条备忘录已经到时间啦，快看看嘛！", "小本本上记着这件事还没做完哦，别忘了呀～", "再拖延的话，思妤就要替你着急啦！"] },
+      { id: "eating", label: "07. 投喂吃甜点", desc: "开心享用投喂的栗子蒙布朗蛋糕", quotes: ["哇！是我最喜欢的栗子甜点，谢谢投喂～", "嗷呜一口！甜度刚好，你也休息一下喝口水吧！", "吃饱喝足，满血复活继续陪你！"] },
+      { id: "sleeping", label: "08. 困倦打瞌睡", desc: "深夜或长时间空闲时抱着靠枕打盹", quotes: ["呼……Zzz……明天再继续努力吧……", "已经很晚啦，早点休息别熬夜哦……Zzz", "（小声梦话）备忘录……都记好了……"] }
+    ];
+
+    let currentState = STATES[0];
+    let quoteIdx = 0;
+
+    function selectState(id) {
+      currentState = STATES.find(s => s.id === id) || STATES[0];
+      quoteIdx = 0;
+      document.getElementById("mainSprite").src = `assets/${currentState.id}.webp`;
+      document.getElementById("speechBubble").textContent = currentState.quotes[0];
+      document.querySelectorAll(".state-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.id === currentState.id);
+      });
+    }
+
+    function cycleQuote() {
+      quoteIdx = (quoteIdx + 1) % currentState.quotes.length;
+      const bubble = document.getElementById("speechBubble");
+      bubble.style.animation = "none";
+      void bubble.offsetWidth;
+      bubble.style.animation = "popIn 0.25s ease-out";
+      bubble.textContent = currentState.quotes[quoteIdx];
+    }
+
+    function setBg(mode, btn) {
+      document.querySelectorAll(".bg-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.querySelectorAll(".pet-viewport, .card-preview").forEach(el => {
+        el.classList.remove("bg-mode-checker", "bg-mode-warm", "bg-mode-dark");
+        el.classList.add(mode);
+      });
+    }
+
+    const btnContainer = document.getElementById("stateButtons");
+    const gallery = document.getElementById("gallery");
+
+    STATES.forEach((s, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "state-btn" + (idx === 0 ? " active" : "");
+      btn.dataset.id = s.id;
+      btn.innerHTML = `${s.label}<span>${s.desc}</span>`;
+      btn.onclick = () => selectState(s.id);
+      btnContainer.appendChild(btn);
+
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="card-preview bg-mode-checker">
+          <img src="assets/${s.id}.webp" alt="${s.label}" />
+        </div>
+        <div class="card-info">
+          <h3>${s.label} <span class="badge">${s.id}.webp</span></h3>
+          <p>${s.desc}</p>
+        </div>
+      `;
+      gallery.appendChild(card);
+    });
+  </script>
+</body>
+</html>

@@ -2,6 +2,20 @@
   "tasks": [
     {
       "id": "example-0001-0000-0000-000000000001",
+      "content": "置顶示例：本周核心重点目标",
+      "due_date": null,
+      "link": null,
+      "image_path": null,
+      "category_id": "todo",
+      "completed": false,
+      "completed_at": null,
+      "created_at": "2026-07-06T09:30:00",
+      "pinned": true,
+      "order": 0,
+      "all_order": 0
+    },
+    {
+      "id": "example-0001-0000-0000-000000000002",
       "content": "示例任务：每日学习计划",
       "due_date": "2026-07-07 18:00:00",
       "link": null,
@@ -10,27 +24,33 @@
       "completed": false,
       "completed_at": null,
       "created_at": "2026-07-06T10:00:00",
-      "order": 0
+      "pinned": false,
+      "order": 0,
+      "all_order": 0
     },
     {
-      "id": "example-0001-0000-0000-000000000002",
-      "content": "示例便签：一个重要的想法",
+      "id": "example-0001-0000-0000-000000000003",
+      "content": "示例便签：一个重要的想法 https://github.com",
       "due_date": null,
-      "link": null,
+      "link": "https://github.com",
       "image_path": null,
       "category_id": "note",
       "completed": false,
       "completed_at": null,
       "created_at": "2026-07-06T10:30:00",
-      "order": 1
+      "pinned": false,
+      "order": 0,
+      "all_order": 1
     }
   ],
   "categories": [
-    {"id": "default", "name": "全部", "type": "all", "color": "#8B5A2B", "icon": "📋"},
-    {"id": "todo", "name": "待办", "type": "todo", "color": "#B87333", "icon": "☑️"},
-    {"id": "note", "name": "便签", "type": "note", "color": "#A66A3F", "icon": "📝"},
-    {"id": "work", "name": "工作", "type": "work", "color": "#6F4E37", "icon": "💼"},
-    {"id": "life", "name": "生活", "type": "life", "color": "#C28A45", "icon": "🏠"}
+    {"id": "default", "name": "全部", "type": "all", "color": "#596780", "icon": "memo"},
+    {"id": "todo", "name": "待办", "type": "todo", "color": "#168568", "icon": "check"},
+    {"id": "note", "name": "便签", "type": "note", "color": "#8054B8", "icon": "book"},
+    {"id": "work", "name": "工作", "type": "work", "color": "#3478C3", "icon": "laptop"},
+    {"id": "life", "name": "生活", "type": "life", "color": "#C04B78", "icon": "heart"}
   ],
-  "settings": {}
+  "settings": {
+    "sort_mode": "manual"
+  }
 }

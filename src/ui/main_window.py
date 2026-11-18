@@ -1,733 +1,517 @@
-import os
+"""主窗口模块：集成现代顶栏、平滑搜索、多维排序、丝滑拖拽任务列表、无边框四边缩放与折叠化身动画。"""
 import sys
-import json
-import random
-from datetime import datetime
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea, QSystemTrayIcon, QMenu, QMessageBox, QSlider,
-    QApplication, QFrame,
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtCore import Qt, QTimer, QPoint, QPropertyAnimation, QRect, QEasingCurve, Signal, QSize
-from PySide6.QtGui import QIcon, QAction, QRegion, QBitmap, QPainter, QPixmap
 
-from data_manager import BASE_DIR, DataManager
-from ui.icons import svg_icon
-from ui.task_item import TaskItemWidget
-from utils import set_startup, check_startup
-import keyboard
-
-
-class CategoryButton(QPushButton):
-    """分类按钮组件"""
-    def __init__(self, category, parent=None, on_delete=None):
-        super().__init__(parent)
-        self.category = category
-        self.on_delete = on_delete
-        self.setup_ui()
-    
-    def setup_ui(self):
-        self.setFixedHeight(36)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setText(self.category['name'])
-        self.update_style(False)
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(self.show_context_menu)
-    
-    def show_context_menu(self, pos):
-        # 默认分类不能删除
-        if self.category['id'] in ["default", "todo", "note", "work", "life"]:
-            return
-        
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #FFF8EE;
-                border: 1px solid #D7C1A8;
-                border-radius: 6px;
-                padding: 5px;
-            }
-            QMenu::item {
-                padding: 8px 20px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #F3E2CC;
-            }
-        """)
-        
-        delete_action = menu.addAction("删除分类")
-        delete_action.triggered.connect(self.handle_delete)
-        menu.exec(self.mapToGlobal(pos))
-    
-    def handle_delete(self):
-        if self.on_delete:
-            self.on_delete(self.category)
-    
-    def update_style(self, selected=False):
-        color = self.category.get('color', '#8B5A2B')
-        if selected:
-            self.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {color};
-                    color: white;
-                    border: none;
-                    border-radius: 8px;
-                    padding: 5px 10px;
-                    text-align: left;
-                    font-size: 13px;
-                    font-weight: bold;
-                }}
-            """)
-        else:
-            self.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: transparent;
-                    color: #4B3326;
-                    border: none;
-                    border-radius: 8px;
-                    padding: 5px 10px;
-                    text-align: left;
-                    font-size: 13px;
-                }}
-                QPushButton:hover {{
-                    background-color: rgba(139, 90, 43, 0.10);
-                }}
-            """)
+from core.data_manager import DataManager
+from core.events import AppEventBus
+from core.reminder import ReminderService
+from pet.manager import PetManager
+from platform_win.hotkey import GlobalHotkeyService
+from platform_win.tray import SystemTrayService
+from ui.category_dialog import CategoryDialog
+from ui.common.frameless import FramelessDialogBase, apply_rounded_bitmap_mask, create_horizontal_separator
+from ui.common.icons import svg_icon
+from ui.common.theme import (
+    ALERT_SHAKE_QSS,
+    COLLAPSED_CENTRAL_QSS,
+    CONTEXT_MENU_QSS,
+    PRIMARY_BUTTON_QSS,
+    SECONDARY_BUTTON_QSS,
+    build_main_window_qss,
+)
+from ui.sidebar import CategorySidebar
+from ui.task_list import TaskListWidget
 
 
-class CollapseIconBtn(QPushButton):
-    """折叠状态图标按钮，支持沿屏幕边缘拖动和点击展开"""
-    STATE_ROWS = {
-        "idle": 0,
-        "running-right": 1,
-        "running-left": 2,
-        "waving": 3,
-        "jumping": 4,
-        "failed": 5,
-        "waiting": 6,
-        "running": 7,
-        "review": 8,
-    }
-    STATE_DURATIONS = {
-        "idle": [280, 110, 110, 140, 140, 320],
-        "running-right": [120, 120, 120, 120, 120, 120, 120, 220],
-        "running-left": [120, 120, 120, 120, 120, 120, 120, 220],
-        "waving": [140, 140, 140, 280],
-        "jumping": [140, 140, 140, 140, 280],
-        "failed": [210, 210, 210, 210, 210, 210, 210, 360],
-        "waiting": [150, 150, 150, 150, 150, 260],
-        "running": [170, 170, 170, 170, 170, 300],
-        "review": [150, 150, 150, 150, 150, 280],
-    }
-    ACTION_LOOPS = {
-        "waving": 2,
-        "jumping": 2,
-        "failed": 1,
-        "waiting": 2,
-        "running": 1,
-        "review": 2,
-    }
-    ACTION_LABELS = {
-        "waving": "打招呼",
-        "jumping": "跳跃",
-        "failed": "委屈",
-        "waiting": "等待",
-        "running": "忙碌",
-        "review": "查看",
-    }
+class _ConfirmDeleteDialog(FramelessDialogBase):
+    """暖棕书卷风轻量确认对话框（用于分类删除等二次确认）。"""
 
-    def __init__(self, main_window):
-        super().__init__("加\n贝", main_window.central_widget)
-        self.main_window = main_window
-        self._drag_pos = None
-        self._is_dragging = False
-        self._press_pos = None
-        self._last_drag_pos = None
-        self._edge = None  # 记录当前吸附的边缘 ('left' 或 'right')
-        self._pet_states = {}
-        self._pet_state = "idle"
-        self._last_random_action = None
-        self._pet_frames = []
-        self._pet_frame_index = 0
-        self._pet_loop = False
-        self._pet_remaining_loops = 1
-        self._pet_return_to_idle = True
-        self._pet_display_pixmap = QPixmap()
-        self._pet_timer = QTimer(self)
-        self._pet_timer.timeout.connect(self._show_next_pet_frame)
-        self._idle_delay_timer = QTimer(self)
-        self._idle_delay_timer.setSingleShot(True)
-        self._idle_delay_timer.timeout.connect(self._play_periodic_idle)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(36, 60)
+    def __init__(self, title: str, message: str, confirm_text: str = "确定删除", parent=None):
+        super().__init__(title_text=title, width=324, height=188, enable_acrylic=False, parent=parent)
 
-    def apply_avatar_mode(self):
-        mode = self.main_window.get_collapse_avatar_mode()
-        if mode == "codex_pet" and self._setup_pet_avatar():
-            return self.size()
-        self._setup_jiabei_avatar()
-        return self.size()
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
 
-    def _setup_jiabei_avatar(self):
-        self._pet_timer.stop()
-        self._idle_delay_timer.stop()
-        self._pet_states = {}
-        self._pet_state = "idle"
-        self._last_random_action = None
-        self._pet_frames = []
-        self._pet_display_pixmap = QPixmap()
-        self.setText("加\n贝")
-        self.setIcon(QIcon())
-        self.setIconSize(QSize())
-        self.setFixedSize(36, 60)
-        self.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(255, 248, 238, 0.94);
-                border: 2px solid rgba(139, 90, 43, 0.45);
-                border-radius: 12px;
-                font-size: 14px;
-                font-weight: bold;
-                color: #8B5A2B;
-                line-height: 1.5;
-            }
-            QPushButton:hover {
-                background-color: rgba(184, 115, 51, 0.20);
-                border-color: #8B5A2B;
-            }
-        """)
+        lbl = QLabel(message)
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("font-size: 13px; color: #5A3D2B; line-height: 1.5;")
+        layout.addWidget(lbl)
+        layout.addStretch()
 
-    def _setup_pet_avatar(self):
-        spritesheet_path = self.main_window.get_current_codex_pet_spritesheet()
-        if not spritesheet_path or not os.path.isfile(spritesheet_path):
-            return False
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch()
 
-        sheet = QPixmap(spritesheet_path)
-        if sheet.isNull():
-            return False
+        cancel_btn = QPushButton("取消")
+        cancel_btn.setFixedHeight(30)
+        cancel_btn.setCursor(Qt.PointingHandCursor)
+        cancel_btn.setStyleSheet(SECONDARY_BUTTON_QSS)
+        cancel_btn.clicked.connect(self.reject)
 
-        cell_width = sheet.width() // 8
-        cell_height = sheet.height() // 9
-        if cell_width <= 0 or cell_height <= 0:
-            return False
-
-        states = {}
-        for state, row in self.STATE_ROWS.items():
-            frames = []
-            for col in range(8):
-                frame = sheet.copy(col * cell_width, row * cell_height, cell_width, cell_height)
-                if self._pixmap_has_visible_pixels(frame):
-                    frames.append(frame)
-            if frames:
-                states[state] = frames
-
-        if "idle" not in states:
-            return False
-
-        self._pet_states = states
-        self.setText("")
-        scale = self.main_window.get_pet_scale_percent() / 100
-        width = max(58, round(96 * scale))
-        height = max(62, round(104 * scale))
-        self.setFixedSize(width, height)
-        self.setIconSize(QSize(width, height))
-        self.setIcon(QIcon())
-        self.setStyleSheet("""
-            QPushButton {
-                background-color: transparent;
-                border: none;
-                border-radius: 8px;
-                padding: 0;
-            }
-            QPushButton:hover {
-                background-color: rgba(139, 90, 43, 0.10);
-            }
-        """)
-        self.show_idle_static(schedule=True)
-        return True
-
-    def _pixmap_has_visible_pixels(self, pixmap):
-        image = pixmap.toImage()
-        step_x = max(1, image.width() // 24)
-        step_y = max(1, image.height() // 24)
-        for y in range(0, image.height(), step_y):
-            for x in range(0, image.width(), step_x):
-                if image.pixelColor(x, y).alpha() > 12:
-                    return True
-        return False
-
-    def _show_pet_frame(self, index):
-        if not self._pet_frames:
-            return
-        frame = self._pet_frames[index % len(self._pet_frames)]
-        target_size = self.iconSize()
-        dpr = self.devicePixelRatioF()
-        physical_size = QSize(
-            max(1, int(target_size.width() * dpr)),
-            max(1, int(target_size.height() * dpr)),
+        ok_btn = QPushButton(confirm_text)
+        ok_btn.setFixedHeight(30)
+        ok_btn.setCursor(Qt.PointingHandCursor)
+        ok_btn.setStyleSheet(
+            PRIMARY_BUTTON_QSS.replace("#8B5A2B", "#C95B42").replace("#6F4E37", "#B24B34")
         )
-        scaled = frame.scaled(physical_size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        canvas = QPixmap(physical_size)
-        canvas.fill(Qt.transparent)
-        painter = QPainter(canvas)
-        x = (physical_size.width() - scaled.width()) // 2
-        y = (physical_size.height() - scaled.height()) // 2
-        painter.drawPixmap(x, y, scaled)
-        painter.end()
-        canvas.setDevicePixelRatio(dpr)
-        self._pet_display_pixmap = canvas
-        self.update()
+        ok_btn.clicked.connect(self.accept)
 
-    def _crop_visible_pixels(self, pixmap):
-        image = pixmap.toImage()
-        min_x = image.width()
-        min_y = image.height()
-        max_x = -1
-        max_y = -1
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(ok_btn)
+        layout.addLayout(btn_row)
 
-        for y in range(image.height()):
-            for x in range(image.width()):
-                if image.pixelColor(x, y).alpha() > 12:
-                    min_x = min(min_x, x)
-                    min_y = min(min_y, y)
-                    max_x = max(max_x, x)
-                    max_y = max(max_y, y)
-
-        if max_x < min_x or max_y < min_y:
-            return pixmap
-
-        padding = 2
-        min_x = max(0, min_x - padding)
-        min_y = max(0, min_y - padding)
-        max_x = min(image.width() - 1, max_x + padding)
-        max_y = min(image.height() - 1, max_y + padding)
-        return pixmap.copy(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
-
-    def _show_next_pet_frame(self):
-        if not self._pet_frames:
-            self._pet_timer.stop()
-            return
-        next_index = self._pet_frame_index + 1
-        if next_index >= len(self._pet_frames):
-            if self._pet_loop:
-                next_index = 0
-            elif self._pet_remaining_loops > 1:
-                self._pet_remaining_loops -= 1
-                next_index = 0
-            elif self._pet_return_to_idle:
-                self.show_idle_static(schedule=True)
-                return
-            else:
-                self._pet_timer.stop()
-                return
-        self._pet_frame_index = next_index
-        self._show_pet_frame(self._pet_frame_index)
-        durations = self.STATE_DURATIONS.get(self._pet_state, self.STATE_DURATIONS["idle"])
-        duration = durations[self._pet_frame_index % len(durations)]
-        self._pet_timer.start(duration)
-
-    def set_pet_state(self, state, force=False, loop=True, return_to_idle=False, loops=1):
-        if state == self._pet_state and not force:
-            return
-        frames = self._pet_states.get(state) or self._pet_states.get("idle", [])
-        if not frames:
-            return
-        self._idle_delay_timer.stop()
-        self._pet_state = state
-        self._pet_frames = frames
-        self._pet_frame_index = 0
-        self._pet_loop = loop
-        self._pet_remaining_loops = max(1, int(loops))
-        self._pet_return_to_idle = return_to_idle
-        self._show_pet_frame(0)
-        durations = self.STATE_DURATIONS.get(state, self.STATE_DURATIONS["idle"])
-        self._pet_timer.start(durations[0])
-
-    def show_idle_static(self, schedule=False):
-        frames = self._pet_states.get("idle", [])
-        if not frames:
-            return
-        self._pet_timer.stop()
-        self._pet_state = "idle"
-        self._pet_frames = frames
-        self._pet_frame_index = 0
-        self._pet_loop = False
-        self._pet_remaining_loops = 1
-        self._pet_return_to_idle = True
-        self._show_pet_frame(0)
-        if schedule:
-            self._idle_delay_timer.start(3000)
-
-    def _play_periodic_idle(self):
-        if self._is_dragging:
-            self.show_idle_static(schedule=True)
-            return
-        self.set_pet_state("idle", force=True, loop=False, return_to_idle=True)
-
-    def paintEvent(self, event):
-        if self._pet_frames and not self._pet_display_pixmap.isNull():
-            painter = QPainter(self)
-            if self.underMouse():
-                painter.fillRect(self.rect(), Qt.transparent)
-            x = (self.width() - self._pet_display_pixmap.width() / self._pet_display_pixmap.devicePixelRatio()) / 2
-            y = (self.height() - self._pet_display_pixmap.height() / self._pet_display_pixmap.devicePixelRatio()) / 2
-            painter.drawPixmap(int(x), int(y), self._pet_display_pixmap)
-            painter.end()
-            return
-        super().paintEvent(event)
-    
-    def set_edge(self, edge):
-        """设置当前吸附的边缘"""
-        self._edge = edge
-    
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_pos = event.globalPosition().toPoint() - self.main_window.frameGeometry().topLeft()
-            self._press_pos = event.globalPosition().toPoint()
-            self._last_drag_pos = self._press_pos
-            self._is_dragging = False
-            event.accept()
-        elif event.button() == Qt.RightButton:
-            event.accept()
-    
-    def mouseMoveEvent(self, event):
-        if event.buttons() == Qt.LeftButton and self._drag_pos:
-            # 检测是否移动了足够距离才算拖动
-            if not self._is_dragging:
-                move_distance = (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
-                if move_distance > 5:
-                    self._is_dragging = True
-            
-            if self._is_dragging:
-                current_pos = event.globalPosition().toPoint()
-                if self._last_drag_pos is not None:
-                    dx = current_pos.x() - self._last_drag_pos.x()
-                    if dx > 2:
-                        self.set_pet_state("running-right", loop=True)
-                    elif dx < -2:
-                        self.set_pet_state("running-left", loop=True)
-                self._last_drag_pos = current_pos
-
-                # 计算目标位置
-                target_pos = event.globalPosition().toPoint() - self._drag_pos
-                
-                # 获取屏幕边界
-                screen = QApplication.primaryScreen().availableGeometry()
-                margin = 5
-                win_width = self.main_window.width()
-                win_height = self.main_window.height()
-                
-                # 折叠态允许在屏幕内自由拖动，不再强制吸附左右边缘。
-                target_x = max(screen.left() + margin, min(target_pos.x(), screen.right() - win_width - margin))
-                target_y = max(screen.top() + margin, min(target_pos.y(), screen.bottom() - win_height - margin))
-                
-                self.main_window.move(target_x, target_y)
-            event.accept()
-    
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.RightButton:
-            self.show_action_menu(event.globalPosition().toPoint())
-            event.accept()
-            return
-
-        if not self._is_dragging:
-            # 没有拖动，触发点击
-            self.clicked.emit()
-        else:
-            self.show_idle_static(schedule=True)
-        self._drag_pos = None
-        self._last_drag_pos = None
-        self._is_dragging = False
-
-    def contextMenuEvent(self, event):
-        self.show_action_menu(event.globalPos())
-        event.accept()
-
-    def show_action_menu(self, global_pos):
-        if not self._pet_states:
-            return
-        choices = [state for state in self.ACTION_LABELS if state in self._pet_states]
-        if not choices:
-            return
-        if len(choices) > 1 and self._last_random_action in choices:
-            choices = [state for state in choices if state != self._last_random_action]
-        state = random.choice(choices)
-        self._last_random_action = state
-        self.set_pet_state(
-            state,
-            force=True,
-            loop=False,
-            return_to_idle=True,
-            loops=self.ACTION_LOOPS.get(state, 1),
-        )
+        self.container_layout.addWidget(body)
 
 
 class MainWindow(QMainWindow):
-    toggle_signal = Signal()
+    """加贝备忘录主窗口。"""
 
-    def __init__(self):
+    MIN_EXPANDED_WIDTH = 350
+    MIN_EXPANDED_HEIGHT = 440
+    DEFAULT_WIDTH = 396
+    DEFAULT_HEIGHT = 560
+    RESIZE_MARGIN = 6
+
+    def __init__(self, data_manager=None, events=None):
         super().__init__()
-        self.data_manager = DataManager()
+        self.events = events or AppEventBus(self)
+        self.data_manager = data_manager or DataManager(events=self.events)
+
         self.is_collapsed = False
+        self._in_collapse_transition = False
+        self.is_dragging = False
         self.animation = None
-        self._drag_pos = None
+        self.collapse_animation = None
+        self.expand_animation = None
+        self._search_anim = None
+
+        self._drag_pos: QPoint | None = None
+        self._resizing_edges = ""
+        self._resize_start_mouse = QPoint()
+        self._resize_start_geom = QRect()
+        self._edge_cursor_active = False
+
         self.current_category_id = "default"
-        self.collapse_avatar_mode = self.data_manager.get_setting("collapse_avatar", "codex_pet")
-        
-        self.init_ui()
-        self.load_tasks()
-        
-        # Timer for reminders
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.check_reminders)
-        self.timer.start(30000) # Check every 30 seconds
-        
-        # System Tray
-        self.setup_tray()
-        
-        # Hotkey
-        self.toggle_signal.connect(self.toggle_collapse)
+        self.search_query = ""
+        self._search_expanded = False
+
+        saved_slider = self._safe_get_setting("bg_opacity_slider", 60)
         try:
-            keyboard.add_hotkey('ctrl+alt+m', self.toggle_signal.emit)
-            QApplication.instance().aboutToQuit.connect(self._remove_global_hotkey)
-        except Exception as e:
-            print(f"Hotkey Error: {e}")
-
-    def _remove_global_hotkey(self):
-        try:
-            keyboard.remove_hotkey("ctrl+alt+m")
-        except Exception:
-            pass
-
-    def get_collapse_avatar_mode(self):
-        if self.collapse_avatar_mode == "codex_pet" and self.get_current_codex_pet_spritesheet():
-            return "codex_pet"
-        return "jiabei"
-
-    def set_collapse_avatar_mode(self, mode):
-        self.collapse_avatar_mode = mode
-        self.data_manager.set_setting("collapse_avatar", mode)
-        if self.is_collapsed and hasattr(self, "collapse_icon_btn"):
-            self.refresh_collapsed_avatar()
-
-    def get_pet_scale_percent(self):
-        value = self.data_manager.get_setting("pet_scale_percent", 100)
-        try:
-            return max(60, min(180, int(value)))
+            self._initial_slider_val = max(1, min(80, int(saved_slider)))
         except (TypeError, ValueError):
-            return 100
+            self._initial_slider_val = 60
+        self._current_bg_opacity = 0.1 + (self._initial_slider_val - 1) / (80 - 1) * 0.8
 
-    def set_pet_scale_percent(self, percent):
-        percent = max(60, min(180, int(percent)))
-        self.data_manager.set_setting("pet_scale_percent", percent)
-        if self.is_collapsed and hasattr(self, "collapse_icon_btn"):
-            self.refresh_collapsed_avatar()
+        self.old_size = QSize(self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
+        self.old_pos = QPoint(120, 120)
 
-    def refresh_collapsed_avatar(self):
-        old_center = self.geometry().center()
-        size = self.collapse_icon_btn.apply_avatar_mode()
-        self.resize(size)
-        screen = QApplication.primaryScreen().availableGeometry()
-        margin = 5
-        x = max(screen.left() + margin, min(old_center.x() - size.width() // 2, screen.right() - size.width() - margin))
-        y = max(screen.top() + margin, min(old_center.y() - size.height() // 2, screen.bottom() - size.height() - margin))
-        self.move(x, y)
-        self.apply_rounded_mask()
+        # 窗口尺寸/位置与透明度防抖持久化计时器
+        self._geom_save_timer = QTimer(self)
+        self._geom_save_timer.setSingleShot(True)
+        self._geom_save_timer.setInterval(420)
+        self._geom_save_timer.timeout.connect(self._persist_window_state)
 
-    def get_current_codex_pet_spritesheet(self):
-        return self._get_local_pet_spritesheet("lu-siyu")
+        self.init_ui()
+        self._restore_window_geometry()
+        self.load_tasks()
 
-    def _get_local_pet_spritesheet(self, pet_id):
-        external_pet = self._get_pet_spritesheet(os.path.join(BASE_DIR, "pets", pet_id))
-        if external_pet:
-            return external_pet
-        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-            return self._get_pet_spritesheet(os.path.join(sys._MEIPASS, "pets", pet_id))
-        return None
+        # 独立桌宠总控管理器（接管折叠化身与桌面常驻陪伴窗）
+        self.pet_manager = PetManager(self, self.data_manager, self.events)
 
-    def _get_pet_spritesheet(self, pet_dir):
+        # 到期提醒服务
+        self.reminder_service = ReminderService(self.data_manager, self.events, interval_ms=30000, parent=self)
+        self.events.task_overdue.connect(self.on_tasks_overdue)
+        self.events.memo_summon_requested.connect(self.summon_window)
+        self.events.quick_new_task_requested.connect(self.summon_and_quick_new)
+
+        # 系统托盘与全局快捷键服务
+        self.tray_service = SystemTrayService(self, pet_manager=self.pet_manager)
+        self.tray_service.quick_new_task_requested.connect(self.summon_and_quick_new)
+        self.tray_service.toggle_memo_requested.connect(self.toggle_visibility)
+        self.tray_service.open_recycle_bin_requested.connect(self.open_recycle_bin)
+        self.tray_service.open_settings_requested.connect(self.open_settings_dialog)
+
+        self.hotkey_service = GlobalHotkeyService("ctrl+alt+m", parent=self)
+        self.hotkey_service.triggered.connect(self.toggle_collapse)
+        self.hotkey_service.register()
+
+        # 安装应用级边缘鼠标侦测过滤器，实现无边框四边/四角平滑缩放，并注册退出清理钩子
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+            app.aboutToQuit.connect(self._on_app_about_to_quit)
+
+    # ==================== DataManager 安全调用契约封装 ====================
+    def _safe_get_setting(self, key: str, default=None):
+        getter = getattr(self.data_manager, "get_setting", None)
+        return getter(key, default) if callable(getter) else default
+
+    def _safe_set_setting(self, key: str, value) -> None:
+        setter = getattr(self.data_manager, "set_setting", None)
+        if callable(setter):
+            setter(key, value)
+
+    def _dm_get_sort_mode(self) -> str:
+        fn = getattr(self.data_manager, "get_sort_mode", None)
+        if callable(fn):
+            mode = fn()
+            if mode in ("manual", "due_date", "newest"):
+                return mode
+        saved = self._safe_get_setting("sort_mode", "manual")
+        return saved if saved in ("manual", "due_date", "newest") else "manual"
+
+    def _dm_set_sort_mode(self, mode: str) -> None:
+        fn = getattr(self.data_manager, "set_sort_mode", None)
+        if callable(fn):
+            fn(mode)
+        else:
+            self._safe_set_setting("sort_mode", mode)
+
+    def _dm_get_category_counts(self) -> dict[str, int]:
+        fn = getattr(self.data_manager, "get_category_counts", None)
+        if callable(fn):
+            try:
+                res = fn()
+                if isinstance(res, dict):
+                    return res
+            except TypeError:
+                pass
+
+        # 安全兜底统计
+        raw_tasks = getattr(self.data_manager, "tasks", [])
+        active = [t for t in raw_tasks if not t.get("completed", False)]
+        counts: dict[str, int] = {"default": len(active)}
+        for t in active:
+            cid = t.get("category_id") or "todo"
+            counts[cid] = counts.get(cid, 0) + 1
+        return counts
+
+    def _dm_get_active_tasks(self) -> list[dict]:
+        category_id = None if self.current_category_id == "default" else self.current_category_id
+        sort_mode = self._dm_get_sort_mode()
+        query = self.search_query.strip()
+
         try:
-            pet_json = os.path.join(pet_dir, "pet.json")
-            with open(pet_json, "r", encoding="utf-8") as f:
-                pet = json.load(f)
-            spritesheet = os.path.join(pet_dir, pet.get("spritesheetPath", "spritesheet.webp"))
-            return spritesheet if os.path.isfile(spritesheet) else None
-        except (OSError, json.JSONDecodeError, TypeError):
-            return None
+            return self.data_manager.get_active_tasks(
+                category_id=category_id,
+                search_query=query,
+                sort_mode=sort_mode,
+            )
+        except TypeError:
+            tasks = list(self.data_manager.get_active_tasks(category_id))
+            if query:
+                kw = query.lower()
+                tasks = [t for t in tasks if kw in (t.get("content") or "").lower()]
+            if sort_mode == "due_date":
+                tasks.sort(
+                    key=lambda t: (
+                        0 if (t.get("pinned") or t.get("pin_all_first")) else 1,
+                        0 if t.get("due_date") else 1,
+                        t.get("due_date") or "9999",
+                    )
+                )
+            elif sort_mode == "newest":
+                tasks.sort(
+                    key=lambda t: (
+                        0 if (t.get("pinned") or t.get("pin_all_first")) else 1,
+                        t.get("created_at") or "",
+                    ),
+                    reverse=False,
+                )
+                pinned_part = [t for t in tasks if (t.get("pinned") or t.get("pin_all_first"))]
+                unpinned_part = [t for t in tasks if not (t.get("pinned") or t.get("pin_all_first"))]
+                pinned_part.sort(key=lambda t: t.get("created_at") or "", reverse=True)
+                unpinned_part.sort(key=lambda t: t.get("created_at") or "", reverse=True)
+                tasks = pinned_part + unpinned_part
+            else:
+                pinned_part = [t for t in tasks if (t.get("pinned") or t.get("pin_all_first"))]
+                unpinned_part = [t for t in tasks if not (t.get("pinned") or t.get("pin_all_first"))]
+                tasks = pinned_part + unpinned_part
+            return tasks
 
-    def init_ui(self):
-        self.setWindowTitle("桌面备忘录")
-        self.resize(380, 550)
-        
-        # Frameless & Transparent
+    def _dm_toggle_pin(self, task: dict) -> bool:
+        tid = task.get("id")
+        if not tid:
+            return False
+        toggle_fn = getattr(self.data_manager, "toggle_pin_task", None)
+        if callable(toggle_fn):
+            return bool(toggle_fn(tid))
+        set_fn = getattr(self.data_manager, "set_task_pinned", None)
+        new_state = not bool(task.get("pinned") or task.get("pin_all_first"))
+        if callable(set_fn):
+            return bool(set_fn(tid, new_state))
+        return bool(self.data_manager.update_task(tid, pinned=new_state, pin_all_first=False))
+
+    def _dm_reorder_in_view(self, ordered_ids: list[str]) -> None:
+        reorder_view_fn = getattr(self.data_manager, "reorder_tasks_in_view", None)
+        if callable(reorder_view_fn):
+            reorder_view_fn(ordered_ids, self.current_category_id)
+            return
+        fallback_fn = getattr(self.data_manager, "reorder_tasks", None)
+        if callable(fallback_fn):
+            fallback_fn(ordered_ids, self.current_category_id)
+
+    def _dm_move_category(self, category_id: str, direction: int) -> bool:
+        if category_id == "default":
+            return False
+        move_fn = getattr(self.data_manager, "move_category", None)
+        if callable(move_fn):
+            return bool(move_fn(category_id, direction))
+
+        cats = self.data_manager.get_categories()
+        idx = next((i for i, c in enumerate(cats) if c.get("id") == category_id), -1)
+        if idx <= 0:
+            return False
+        new_idx = idx + (-1 if direction < 0 else 1)
+        if new_idx < 1 or new_idx >= len(cats):
+            return False
+        cats[idx], cats[new_idx] = cats[new_idx], cats[idx]
+        if hasattr(self.data_manager, "save_tasks"):
+            self.data_manager.save_tasks()
+        return True
+
+    # ==================== UI 初始化 ====================
+    def init_ui(self) -> None:
+        self.setWindowTitle("加贝备忘录")
+        self.resize(self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
+        self.setMinimumSize(self.MIN_EXPANDED_WIDTH, self.MIN_EXPANDED_HEIGHT)
+
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        
-        # Central Widget - 使用毛玻璃背景
+        self.setMouseTracking(True)
+
         self.central_widget = QWidget()
         self.central_widget.setObjectName("centralWidget")
+        self.central_widget.setMouseTracking(True)
         self.setCentralWidget(self.central_widget)
-        
+
         self.main_layout = QHBoxLayout(self.central_widget)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
-        
+
         # ==================== 左侧分类栏 ====================
-        self.sidebar = QWidget()
-        self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(70)
-        self.sidebar_layout = QVBoxLayout(self.sidebar)
-        self.sidebar_layout.setContentsMargins(5, 10, 5, 10)
-        self.sidebar_layout.setSpacing(2)
-        
-        # Logo/标题
-        self.logo_label = QLabel()
-        self.logo_label.setPixmap(svg_icon("memo", "#8B5A2B", 28).pixmap(28, 28))
-        self.logo_label.setAlignment(Qt.AlignCenter)
-        self.logo_label.setStyleSheet("padding: 10px 0;")
-        self.sidebar_layout.addWidget(self.logo_label)
-        
-        # 分隔线
-        self.add_separator(self.sidebar_layout)
-        
-        # 分类列表
-        self.category_scroll = QScrollArea()
-        self.category_scroll.setWidgetResizable(True)
-        self.category_scroll.setStyleSheet("background: transparent; border: none;")
-        self.category_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.category_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        
-        self.category_widget = QWidget()
-        self.category_layout = QVBoxLayout(self.category_widget)
-        self.category_layout.setAlignment(Qt.AlignTop)
-        self.category_layout.setContentsMargins(0, 0, 0, 0)
-        self.category_layout.setSpacing(2)
-        self.category_scroll.setWidget(self.category_widget)
-        
-        self.sidebar_layout.addWidget(self.category_scroll)
-        
-        # 底部按钮
-        self.sidebar_layout.addStretch()
-        
-        # 设置按钮
-        self.settings_btn = QPushButton()
-        self.settings_btn.setIcon(svg_icon("settings", "#7A5A42", 21))
-        self.settings_btn.setIconSize(QSize(21, 21))
-        self.settings_btn.setFixedSize(50, 36)
-        self.settings_btn.setCursor(Qt.PointingHandCursor)
-        self.settings_btn.setStyleSheet("""
-            QPushButton {
-                background-color: transparent;
-                color: #6F4E37;
-                border: none;
-                border-radius: 8px;
-                padding: 0;
-            }
-            QPushButton:hover {
-                background-color: rgba(139, 90, 43, 0.10);
-            }
-        """)
-        self.settings_btn.clicked.connect(self.open_settings_dialog)
-        self.sidebar_layout.addWidget(self.settings_btn, alignment=Qt.AlignCenter)
-        
+        self.sidebar = CategorySidebar(self.central_widget)
+        self.sidebar.category_selected.connect(self.select_category)
+        self.sidebar.category_create_requested.connect(self.create_category)
+        self.sidebar.category_edit_requested.connect(self.edit_category)
+        self.sidebar.category_move_requested.connect(self.move_category)
+        self.sidebar.category_delete_requested.connect(self.delete_category)
+        self.sidebar.settings_requested.connect(self.open_settings_dialog)
         self.main_layout.addWidget(self.sidebar)
-        
+
         # ==================== 右侧内容区 ====================
         self.content_area = QWidget()
         self.content_area.setObjectName("contentArea")
+        self.content_area.setMouseTracking(True)
         self.content_layout = QVBoxLayout(self.content_area)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
         self.content_layout.setSpacing(0)
-        
-        # 标题栏
+
+        # 顶部工具栏
         self.title_bar = QWidget()
         self.title_bar.setObjectName("titleBar")
-        self.title_bar.setFixedHeight(45)
+        self.title_bar.setFixedHeight(46)
+        self.title_bar.setMouseTracking(True)
         self.title_layout = QHBoxLayout(self.title_bar)
-        self.title_layout.setContentsMargins(15, 0, 10, 0)
-        
+        self.title_layout.setContentsMargins(12, 0, 8, 0)
+        self.title_layout.setSpacing(4)
+
         self.title_label = QLabel("全部")
-        self.title_label.setStyleSheet("font-weight: bold; color: #4B3326; font-size: 16px; font-family: 'Microsoft YaHei', sans-serif;")
-        
-        # 透明度滑动条
+        self.title_label.setStyleSheet(
+            "font-weight: bold; color: #4B3326; font-size: 15px; font-family: 'Microsoft YaHei', sans-serif;"
+        )
+
+        self.title_count_badge = QLabel("0")
+        self.title_count_badge.setFixedHeight(18)
+        self.title_count_badge.setAlignment(Qt.AlignCenter)
+        self.title_count_badge.setStyleSheet("""
+            QLabel {
+                background-color: rgba(139, 90, 43, 0.14);
+                color: #7A5A42;
+                border-radius: 9px;
+                padding: 0 7px;
+                font-size: 11px;
+                font-weight: bold;
+                font-family: 'Microsoft YaHei', sans-serif;
+            }
+        """)
+
+        self.search_btn = QPushButton()
+        self.search_btn.setIcon(svg_icon("search", "#7A5A42", 16))
+        self.search_btn.setIconSize(QSize(16, 16))
+        self.search_btn.setFixedSize(26, 26)
+        self.search_btn.setCursor(Qt.PointingHandCursor)
+        self.search_btn.setToolTip("搜索备忘录 (Ctrl+F)")
+        self.search_btn.clicked.connect(self.toggle_search_bar)
+
+        self.sort_btn = QPushButton()
+        self.sort_btn.setFixedSize(26, 26)
+        self.sort_btn.setIconSize(QSize(16, 16))
+        self.sort_btn.setCursor(Qt.PointingHandCursor)
+        self.sort_btn.setToolTip("切换排序方式")
+        self.sort_btn.clicked.connect(self.open_sort_menu)
+        self._refresh_sort_button_visual()
+
         self.opacity_slider = QSlider(Qt.Horizontal)
         self.opacity_slider.setRange(1, 80)
-        self.opacity_slider.setValue(60)
-        self.opacity_slider.setFixedWidth(80)
+        self.opacity_slider.setValue(self._initial_slider_val)
+        self.opacity_slider.setFixedWidth(52)
+        self.opacity_slider.setToolTip("调节背景透明度")
         self.opacity_slider.valueChanged.connect(self.change_opacity)
-        
+
         self.collapse_btn = QPushButton()
-        self.collapse_btn.setIcon(svg_icon("minus", "#7A5A42", 20))
-        self.collapse_btn.setIconSize(QSize(20, 20))
-        self.collapse_btn.setFixedSize(28, 28)
+        self.collapse_btn.setIcon(svg_icon("minus", "#7A5A42", 18))
+        self.collapse_btn.setIconSize(QSize(18, 18))
+        self.collapse_btn.setFixedSize(26, 26)
         self.collapse_btn.setCursor(Qt.PointingHandCursor)
+        self.collapse_btn.setToolTip("折叠为桌面化身 (Ctrl+Alt+M)")
         self.collapse_btn.clicked.connect(self.toggle_collapse)
-        
+
         self.close_btn = QPushButton()
-        self.close_btn.setIcon(svg_icon("close", "#7A5A42", 19))
-        self.close_btn.setIconSize(QSize(19, 19))
-        self.close_btn.setFixedSize(28, 28)
+        self.close_btn.setIcon(svg_icon("close", "#7A5A42", 17))
+        self.close_btn.setIconSize(QSize(17, 17))
+        self.close_btn.setFixedSize(26, 26)
         self.close_btn.setCursor(Qt.PointingHandCursor)
+        self.close_btn.setToolTip("最小化到系统托盘")
         self.close_btn.clicked.connect(self.hide_to_tray)
-        
+
         self.title_layout.addWidget(self.title_label)
+        self.title_layout.addWidget(self.title_count_badge)
         self.title_layout.addStretch()
+        self.title_layout.addWidget(self.search_btn)
+        self.title_layout.addWidget(self.sort_btn)
         self.title_layout.addWidget(self.opacity_slider)
         self.title_layout.addWidget(self.collapse_btn)
         self.title_layout.addWidget(self.close_btn)
-        
+
         self.content_layout.addWidget(self.title_bar)
-        
-        # 分隔线
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setStyleSheet("background-color: rgba(111, 78, 55, 0.14); max-height: 1px;")
-        self.content_layout.addWidget(separator)
-        
-        # 任务列表区域
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setStyleSheet("background: transparent; border: none;")
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.scroll_content = QWidget()
-        self.scroll_content.setMinimumWidth(1)  # 确保内容能收缩
-        self.scroll_layout = QVBoxLayout(self.scroll_content)
-        self.scroll_layout.setAlignment(Qt.AlignTop)
-        self.scroll_layout.setContentsMargins(10, 10, 10, 10)
-        self.scroll_layout.setSpacing(8)
-        self.scroll_area.setWidget(self.scroll_content)
-        
-        self.content_layout.addWidget(self.scroll_area)
-        
-        # 底部按钮区
+        self.content_layout.addWidget(create_horizontal_separator())
+
+        # 可平滑展开/收起的顶部紧凑搜索过滤栏
+        self.search_panel = QWidget()
+        self.search_panel.setMaximumHeight(0)
+        self.search_panel.setStyleSheet("background: transparent;")
+        sp_layout = QHBoxLayout(self.search_panel)
+        sp_layout.setContentsMargins(10, 6, 10, 4)
+        sp_layout.setSpacing(6)
+
+        search_box = QWidget()
+        search_box.setObjectName("searchInputBox")
+        search_box.setAttribute(Qt.WA_StyledBackground, True)
+        search_box.setFixedHeight(30)
+        search_box.setStyleSheet("""
+            #searchInputBox {
+                background-color: rgba(255, 253, 249, 0.92);
+                border: 1px solid #D7C1A8;
+                border-radius: 8px;
+            }
+        """)
+        sb_layout = QHBoxLayout(search_box)
+        sb_layout.setContentsMargins(8, 0, 5, 0)
+        sb_layout.setSpacing(5)
+
+        s_icon = QLabel()
+        s_icon.setPixmap(svg_icon("search", "#9A7A5F", 14).pixmap(14, 14))
+        s_icon.setStyleSheet("background: transparent;")
+        sb_layout.addWidget(s_icon)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("搜索备忘录关键词... (Esc 关闭)")
+        self.search_input.setStyleSheet("""
+            QLineEdit {
+                background: transparent;
+                border: none;
+                color: #4B3326;
+                font-size: 12px;
+                font-family: 'Microsoft YaHei', sans-serif;
+            }
+        """)
+        self.search_input.textChanged.connect(self._on_search_text_changed)
+        self.search_input.installEventFilter(self)
+        sb_layout.addWidget(self.search_input, 1)
+
+        self.search_clear_btn = QPushButton()
+        self.search_clear_btn.setIcon(svg_icon("close", "#8B5A2B", 13))
+        self.search_clear_btn.setIconSize(QSize(13, 13))
+        self.search_clear_btn.setFixedSize(20, 20)
+        self.search_clear_btn.setCursor(Qt.PointingHandCursor)
+        self.search_clear_btn.setToolTip("清空并关闭搜索")
+        self.search_clear_btn.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                border-radius: 10px;
+                padding: 0;
+            }
+            QPushButton:hover {
+                background: rgba(139, 90, 43, 0.14);
+            }
+        """)
+        self.search_clear_btn.clicked.connect(self.close_search_bar)
+        sb_layout.addWidget(self.search_clear_btn)
+
+        sp_layout.addWidget(search_box)
+        self.content_layout.addWidget(self.search_panel)
+
+        # 丝滑拖拽任务列表容器
+        self.task_list = TaskListWidget(self.content_area)
+        self.task_list.tasks_reordered.connect(self._on_tasks_drag_reordered)
+        self.content_layout.addWidget(self.task_list, 1)
+
+        # 底部操作栏
         self.bottom_bar = QWidget()
-        self.bottom_bar.setFixedHeight(50)
+        self.bottom_bar.setFixedHeight(52)
+        self.bottom_bar.setMouseTracking(True)
         self.bottom_layout = QHBoxLayout(self.bottom_bar)
-        self.bottom_layout.setContentsMargins(15, 5, 15, 10)
-        
+        self.bottom_layout.setContentsMargins(14, 4, 14, 10)
+
         self.add_btn = QPushButton("  + 添加备忘录")
+        self.add_btn.setFixedHeight(36)
         self.add_btn.setCursor(Qt.PointingHandCursor)
+        self.add_btn.setToolTip("快速新建备忘录 (Ctrl+N)")
         self.add_btn.setStyleSheet("""
             QPushButton {
                 background-color: #8B5A2B;
                 color: white;
-                border-radius: 20px;
-                padding: 8px 20px;
+                border: none;
+                border-radius: 18px;
+                padding: 0 22px;
                 font-size: 13px;
                 font-weight: bold;
+                font-family: 'Microsoft YaHei', sans-serif;
             }
             QPushButton:hover {
                 background-color: #6F4E37;
+                border-radius: 18px;
+            }
+            QPushButton:pressed {
+                background-color: #5A3D2B;
+                border-radius: 18px;
             }
         """)
         self.add_btn.clicked.connect(self.add_new_task)
-        
+
         self.recycle_btn = QPushButton()
-        self.recycle_btn.setIcon(svg_icon("trash", "#8B5A2B", 21))
-        self.recycle_btn.setIconSize(QSize(21, 21))
+        self.recycle_btn.setIcon(svg_icon("trash", "#8B5A2B", 20))
+        self.recycle_btn.setIconSize(QSize(20, 20))
         self.recycle_btn.setFixedSize(36, 36)
         self.recycle_btn.setCursor(Qt.PointingHandCursor)
+        self.recycle_btn.setToolTip("打开回收站")
         self.recycle_btn.setStyleSheet("""
             QPushButton {
                 background-color: transparent;
@@ -735,500 +519,722 @@ class MainWindow(QMainWindow):
                 padding: 0;
             }
             QPushButton:hover {
-                background-color: rgba(139, 90, 43, 0.10);
+                background-color: rgba(139, 90, 43, 0.12);
             }
         """)
         self.recycle_btn.clicked.connect(self.open_recycle_bin)
-        
+
         self.bottom_layout.addWidget(self.add_btn)
         self.bottom_layout.addStretch()
         self.bottom_layout.addWidget(self.recycle_btn)
-        
         self.content_layout.addWidget(self.bottom_bar)
-        
-        self.main_layout.addWidget(self.content_area)
-        
-        # 加载分类
+
+        self.main_layout.addWidget(self.content_area, 1)
+
+        # 窗口内键盘快捷键绑定
+        self._shortcut_new = QShortcut(QKeySequence("Ctrl+N"), self)
+        self._shortcut_new.activated.connect(self.add_new_task)
+
+        self._shortcut_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._shortcut_find.activated.connect(self.toggle_search_bar)
+
         self.load_categories()
-        
-        # Styles
         self.update_style()
 
-    def add_separator(self, layout):
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setStyleSheet("background-color: rgba(111, 78, 55, 0.14); max-height: 1px; margin: 5px 0;")
-        layout.addWidget(separator)
+    def update_style(self) -> None:
+        self.central_widget.setStyleSheet(build_main_window_qss(self._current_bg_opacity))
 
-    def update_style(self):
-        self.central_widget.setStyleSheet("""
-            #centralWidget {
-                background: rgba(255, 248, 238, 0.78);
-                border-radius: 12px;
-                border: 1px solid rgba(111, 78, 55, 0.18);
-            }
-            #sidebar {
-                background: rgba(240, 222, 198, 0.58);
-                border-top-left-radius: 12px;
-                border-bottom-left-radius: 12px;
-            }
-            #titleBar {
-                background: transparent;
-                border-top-right-radius: 12px;
-            }
-            #contentArea {
-                background: transparent;
-            }
-            QPushButton {
-                border: none;
-                background: transparent;
-                font-size: 14px;
-                color: #5A3D2B;
-            }
-            QPushButton:hover {
-                background-color: rgba(139, 90, 43, 0.10);
-                border-radius: 4px;
-            }
-            QSlider::groove:horizontal {
-                height: 4px;
-                background: rgba(111, 78, 55, 0.16);
-                border-radius: 2px;
-            }
-            QSlider::handle:horizontal {
-                width: 12px;
-                height: 12px;
-                margin: -4px 0;
-                background: #8B5A2B;
-                border-radius: 6px;
-            }
-        """)
+    def change_opacity(self, value: int) -> None:
+        self._current_bg_opacity = 0.1 + (value - 1) / (80 - 1) * 0.8
+        if not self.is_collapsed:
+            self.update_style()
+            self.update()
+        self._schedule_window_state_save()
 
-    def load_categories(self):
-        # 清空现有分类按钮
-        while self.category_layout.count():
-            item = self.category_layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                widget.deleteLater()
-        
-        categories = self.data_manager.get_categories()
-        self.category_buttons = {}
-        
-        for category in categories:
-            btn = CategoryButton(category, on_delete=self.delete_category)
-            btn.clicked.connect(lambda checked, c=category: self.select_category(c))
-            self.category_buttons[category['id']] = btn
-            self.category_layout.addWidget(btn)
-        
-        # 设置当前选中
-        if self.current_category_id in self.category_buttons:
-            self.category_buttons[self.current_category_id].update_style(True)
+    # ==================== 搜索过滤与排序切换 ====================
+    def toggle_search_bar(self) -> None:
+        if self.is_collapsed:
+            return
+        if self._search_expanded:
+            if not self.search_input.hasFocus():
+                self.search_input.setFocus()
+                self.search_input.selectAll()
+            else:
+                self.close_search_bar()
+        else:
+            self.open_search_bar()
 
-    def select_category(self, category):
-        # 更新选中状态
-        for btn in self.category_buttons.values():
-            btn.update_style(False)
-        
-        self.current_category_id = category['id']
-        self.category_buttons[category['id']].update_style(True)
-        
-        # 更新标题
-        self.title_label.setText(category['name'])
-        
-        # 重新加载任务
+    def open_search_bar(self) -> None:
+        self._search_expanded = True
+        self.search_btn.setIcon(svg_icon("search", "#C28A45", 16))
+        self.search_btn.setStyleSheet("background-color: rgba(194, 138, 69, 0.16); border-radius: 6px;")
+
+        anim = QPropertyAnimation(self.search_panel, b"maximumHeight", self)
+        anim.setDuration(160)
+        anim.setStartValue(self.search_panel.maximumHeight())
+        anim.setEndValue(40)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._search_anim = anim
+        anim.start()
+        QTimer.singleShot(40, self.search_input.setFocus)
+
+    def close_search_bar(self) -> None:
+        if not self._search_expanded and not self.search_query:
+            return
+        self._search_expanded = False
+        self.search_btn.setIcon(svg_icon("search", "#7A5A42", 16))
+        self.search_btn.setStyleSheet("")
+
+        if self.search_input.text():
+            self.search_input.clear()
+        elif self.search_query:
+            self.search_query = ""
+            self.load_tasks()
+
+        anim = QPropertyAnimation(self.search_panel, b"maximumHeight", self)
+        anim.setDuration(150)
+        anim.setStartValue(self.search_panel.maximumHeight())
+        anim.setEndValue(0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._search_anim = anim
+        anim.start()
+
+    def _on_search_text_changed(self, text: str) -> None:
+        self.search_query = text
         self.load_tasks()
 
-    def delete_category(self, category):
-        """删除分类"""
-        reply = QMessageBox.question(
-            self, '删除分类', f"确定删除分类「{category['name']}」吗？\n该分类下的任务将移至「便签」分类。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+    def _refresh_sort_button_visual(self) -> None:
+        mode = self._dm_get_sort_mode()
+        color = "#C28A45" if mode != "manual" else "#7A5A42"
+        self.sort_btn.setIcon(svg_icon("sort", color, 16))
+        names = {
+            "manual": "手动拖拽排序",
+            "due_date": "按截止时间优先",
+            "newest": "按最新创建优先",
+        }
+        self.sort_btn.setToolTip(f"当前排序：{names.get(mode, '手动拖拽排序')}")
+
+    def open_sort_menu(self) -> None:
+        current_mode = self._dm_get_sort_mode()
+        menu = QMenu(self)
+        menu.setStyleSheet(CONTEXT_MENU_QSS)
+
+        options = [
+            ("manual", "grip", "手动拖拽排序"),
+            ("due_date", "clock", "按截止时间优先"),
+            ("newest", "calendar", "按最新创建优先"),
+        ]
+        for key, icon_name, label in options:
+            is_cur = key == current_mode
+            icon = svg_icon("check" if is_cur else icon_name, "#8B5A2B" if is_cur else "#7A5A42", 14)
+            act = menu.addAction(icon, label)
+            act.triggered.connect(lambda _checked=False, m=key: self.set_sort_mode(m))
+
+        menu.exec(self.sort_btn.mapToGlobal(QPoint(0, self.sort_btn.height() + 4)))
+
+    def set_sort_mode(self, mode: str) -> None:
+        if mode not in ("manual", "due_date", "newest"):
+            return
+        self._dm_set_sort_mode(mode)
+        self._refresh_sort_button_visual()
+        self.load_tasks()
+
+    # ==================== 分类管理 ====================
+    def load_categories(self) -> None:
+        categories = self.data_manager.get_categories()
+        counts = self._dm_get_category_counts()
+        self.sidebar.render_categories(categories, self.current_category_id, counts=counts)
+
+    def refresh_counts_and_header(self, visible_count: int | None = None) -> None:
+        counts = self._dm_get_category_counts()
+        self.sidebar.update_counts(counts)
+        if visible_count is None:
+            visible_count = counts.get(self.current_category_id, 0)
+        self.title_count_badge.setText(str(visible_count))
+
+    def select_category(self, category: dict) -> None:
+        self.current_category_id = category["id"]
+        self.sidebar.set_selected(category["id"])
+        self.title_label.setText(category["name"])
+        self.load_tasks(preserve_scroll=False)
+
+    def create_category(self) -> None:
+        dlg = CategoryDialog(parent=self)
+        if dlg.exec():
+            res = dlg.get_result()
+            if res:
+                new_cat = self.data_manager.add_category(
+                    name=res["name"],
+                    type_name="custom",
+                    color=res["color"],
+                    icon=res.get("icon", "tag"),
+                )
+                if new_cat and isinstance(new_cat, dict):
+                    self.current_category_id = new_cat["id"]
+                    self.title_label.setText(new_cat["name"])
+                self.load_categories()
+                self.load_tasks(preserve_scroll=False)
+
+    def edit_category(self, category: dict) -> None:
+        dlg = CategoryDialog(parent=self, category=category)
+        if dlg.exec():
+            res = dlg.get_result()
+            if res:
+                self.data_manager.update_category(
+                    category["id"],
+                    name=res["name"],
+                    color=res["color"],
+                )
+                if self.current_category_id == category["id"]:
+                    self.title_label.setText(res["name"])
+                self.load_categories()
+                self.load_tasks()
+
+    def move_category(self, category: dict, direction: int) -> None:
+        if self._dm_move_category(category["id"], direction):
+            self.load_categories()
+            if self.current_category_id == "default":
+                self.load_tasks()
+
+    def delete_category(self, category: dict) -> None:
+        dlg = _ConfirmDeleteDialog(
+            title="删除分类",
+            message=f"确定删除分类「{category['name']}」吗？\n该分类下的未完成备忘录将自动移入「便签」。",
+            confirm_text="删除分类",
+            parent=self,
         )
-        if reply == QMessageBox.Yes:
-            self.data_manager.delete_category(category['id'])
-            # 如果当前选中的是被删除的分类，切换到全部
-            if self.current_category_id == category['id']:
+        if dlg.exec():
+            self.data_manager.delete_category(category["id"])
+            if self.current_category_id == category["id"]:
                 self.current_category_id = "default"
+                self.title_label.setText("全部")
             self.load_categories()
             self.load_tasks()
 
-    def load_tasks(self):
-        # 清空现有任务项
-        while self.scroll_layout.count():
-            item = self.scroll_layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                widget.deleteLater()
-        
-        # 获取任务
-        category_id = None if self.current_category_id == "default" else self.current_category_id
-        tasks = self.data_manager.get_active_tasks(category_id)
-        
-        for i, task in enumerate(tasks):
-            item = TaskItemWidget(
-                task, 
-                self.complete_task, 
-                self.edit_task, 
-                self.data_manager,
-                on_move_to_top=self._move_task_to_top
-            )
-            self.scroll_layout.addWidget(item)
-            # 添加分隔线（最后一个任务除外）
-            if i < len(tasks) - 1:
-                separator = QFrame()
-                separator.setFrameShape(QFrame.HLine)
-                separator.setStyleSheet("background-color: rgba(111, 78, 55, 0.10); max-height: 1px; margin: 2px 5px;")
-                self.scroll_layout.addWidget(separator)
-    
-    def _move_task_to_top(self, task):
-        """
-        便签联动置顶规则：
-        - 在「全部」双击：置为整表第一行，并同步其所属分类内第一条。
-        - 在「便签」双击：同样同步置为「全部」第一行。
-        - 在其它分类双击：仅分类内重排，不影响「全部」全局首位。
-        """
-        pin = self.current_category_id == "default" or self.current_category_id == "note"
-        if self.data_manager.move_task_to_top(task["id"], pin_in_all_first=pin):
-            self.load_tasks()
+    # ==================== 任务 CRUD 与拖拽重排联动 ====================
+    def load_tasks(self, highlight_task_id: str | None = None, *, preserve_scroll: bool = True) -> None:
+        tasks = self._dm_get_active_tasks()
+        sort_mode = self._dm_get_sort_mode()
+        self.task_list.render_tasks(
+            tasks,
+            data_manager=self.data_manager,
+            current_category_id=self.current_category_id,
+            sort_mode=sort_mode,
+            search_query=self.search_query,
+            on_complete=self.complete_task,
+            on_edit=self.edit_task,
+            on_toggle_pin=self.toggle_pin_task,
+            on_delete=self.delete_task_permanently,
+            on_category_changed=self._on_task_category_changed,
+            on_updated=self._on_task_inline_updated,
+            highlight_task_id=highlight_task_id,
+            preserve_scroll=preserve_scroll,
+        )
+        self.refresh_counts_and_header(visible_count=len(tasks))
 
-    def open_settings_dialog(self):
-        from ui.settings_dialog import SettingsDialog
-
-        dialog = SettingsDialog(self, self)
-        button_pos = self.settings_btn.mapToGlobal(QPoint(self.settings_btn.width(), -dialog.height()))
-        dialog.move(button_pos)
-        dialog.exec()
-
-    def add_new_task(self):
-        """在列表顶部添加一个新的可编辑任务项"""
-        # 创建一个临时的空任务
+    def add_new_task(self) -> None:
+        if self.is_collapsed:
+            self.summon_and_quick_new()
+            return
         temp_task = {
             "id": None,
             "content": "",
-            # 「全部」下未选具体分类时，新建任务归入待办
+            "due_date": None,
+            "link": None,
             "category_id": "todo" if self.current_category_id == "default" else self.current_category_id,
-            # 子标签下新建的条目在「全部」列表中排在后面
             "tail_in_all": self.current_category_id != "default",
         }
-        
-        # 移除空提示标签
-        self._remove_empty_label()
-        
-        # 在顶部插入新任务项
-        new_item = TaskItemWidget(
-            temp_task, 
-            self.complete_task, 
-            self.edit_task, 
-            self.data_manager,
-            is_new=True,
-            on_created=self.save_new_task
+        self.task_list.insert_new_task_editor(
+            temp_task,
+            data_manager=self.data_manager,
+            current_category_id=self.current_category_id,
+            sort_mode=self._dm_get_sort_mode(),
+            on_created=self.save_new_task,
+            on_complete=self.complete_task,
+            on_edit=self.edit_task,
         )
-        self.scroll_layout.insertWidget(0, new_item)
 
-    def _remove_empty_label(self):
-        """移除空提示标签"""
-        for i in range(self.scroll_layout.count()):
-            item = self.scroll_layout.itemAt(i)
-            if item and item.widget():
-                widget = item.widget()
-                if isinstance(widget, QLabel) and "暂无备忘录" in widget.text():
-                    widget.deleteLater()
-                    break
-
-    def save_new_task(self, content, temp_task):
-        """保存新任务"""
+    def save_new_task(self, content: str, temp_task: dict) -> None:
         category_id = temp_task.get("category_id") or "todo"
-        tail_in_all = bool(temp_task.get("tail_in_all"))
-        self.data_manager.add_task(content=content, category_id=category_id, tail_in_all=tail_in_all)
+        due_date = temp_task.get("due_date")
+        link = temp_task.get("link")
+        created = None
+        try:
+            created = self.data_manager.add_task(
+                content=content,
+                due_date=due_date,
+                link=link,
+                category_id=category_id,
+                pinned=bool(temp_task.get("pinned", False)),
+            )
+        except TypeError:
+            created = self.data_manager.add_task(
+                content=content,
+                due_date=due_date,
+                link=link,
+                category_id=category_id,
+                tail_in_all=bool(temp_task.get("tail_in_all")),
+            )
+
+        # 若在特定分类下新建了一条属于其它分类的备忘录，自动切换到对应分类或保持清晰反馈
+        new_id = created.get("id") if isinstance(created, dict) else None
+        self.load_categories()
+        self.load_tasks(highlight_task_id=new_id)
+
+    def edit_task(self, task: dict) -> None:
+        tid = task.get("id")
+        if tid:
+            self.task_list.edit_task_by_id(tid)
+
+    def toggle_pin_task(self, task: dict) -> None:
+        tid = task.get("id")
+        if self._dm_toggle_pin(task):
+            self.load_tasks(highlight_task_id=tid)
+
+    def complete_task(self, task: dict) -> None:
+        tid = task.get("id")
+        if tid:
+            self.data_manager.complete_task(tid)
+            self.load_categories()
+            self.load_tasks()
+
+    def delete_task_permanently(self, task: dict) -> None:
+        tid = task.get("id")
+        if not tid:
+            return
+        self.data_manager.delete_permanently(tid)
+        self.load_categories()
         self.load_tasks()
 
-    def edit_task_inline(self, task, new_content):
-        """内联编辑任务"""
-        if new_content.strip():
-            self.data_manager.update_task(task["id"], content=new_content.strip())
+    def _on_task_category_changed(self, task: dict, _new_cid: str) -> None:
+        self.load_categories()
+        self.load_tasks(highlight_task_id=task.get("id"))
+
+    def _on_task_inline_updated(self, task: dict, structural_change: bool) -> None:
+        self.load_categories()
+        if structural_change or self.search_query.strip() or self._dm_get_sort_mode() != "manual":
+            self.load_tasks(highlight_task_id=task.get("id"))
+
+    def _on_tasks_drag_reordered(self, ordered_ids: list[str]) -> None:
+        self._dm_reorder_in_view(ordered_ids)
         self.load_tasks()
 
-    def edit_task(self, task):
-        """编辑任务 - 在列表中直接编辑"""
-        # 找到对应的任务项并切换到编辑模式
-        for i in range(self.scroll_layout.count()):
-            item = self.scroll_layout.itemAt(i)
-            if item and item.widget() and isinstance(item.widget(), TaskItemWidget):
-                widget = item.widget()
-                if widget.task.get("id") == task.get("id"):
-                    widget.set_edit_mode()
-                    break
+    # ==================== 弹窗、唤醒与折叠状态切换 ====================
+    def open_settings_dialog(self) -> None:
+        from ui.settings_dialog import SettingsDialog
 
-    def complete_task(self, task):
-        self.data_manager.complete_task(task["id"])
-        self.load_tasks()
+        dialog = SettingsDialog(self, self)
+        if self.isVisible() and not self.is_collapsed:
+            btn = self.sidebar.settings_btn
+            button_pos = btn.mapToGlobal(QPoint(btn.width() + 6, -dialog.height() + btn.height()))
+            screen = QApplication.primaryScreen().availableGeometry()
+            x = max(screen.left() + 8, min(button_pos.x(), screen.right() - dialog.width() - 8))
+            y = max(screen.top() + 8, min(button_pos.y(), screen.bottom() - dialog.height() - 8))
+            dialog.move(x, y)
+        dialog.exec()
 
-    def open_recycle_bin(self):
+    def open_recycle_bin(self) -> None:
         from ui.recycle_bin import RecycleBinDialog
+
         dialog = RecycleBinDialog(self.data_manager, self)
         dialog.exec()
+        self.load_categories()
         self.load_tasks()
 
-    def change_opacity(self, value):
-        # 滑动条值控制背景透明度 (0.1 ~ 0.9)
-        bg_opacity = 0.1 + (value - 1) / (80 - 1) * 0.8
-        
-        self.central_widget.setStyleSheet(f"""
-            #centralWidget {{
-                background: rgba(255, 248, 238, {bg_opacity:.2f});
-                border-radius: 12px;
-                border: 1px solid rgba(111, 78, 55, 0.18);
-            }}
-            #sidebar {{
-                background: rgba(240, 222, 198, {bg_opacity * 0.85:.2f});
-                border-top-left-radius: 12px;
-                border-bottom-left-radius: 12px;
-            }}
-            #titleBar {{
-                background: transparent;
-                border-top-right-radius: 12px;
-            }}
-            #contentArea {{
-                background: transparent;
-            }}
-            QPushButton {{
-                border: none;
-                background: transparent;
-                font-size: 14px;
-                color: #5A3D2B;
-            }}
-            QPushButton:hover {{
-                background-color: rgba(139, 90, 43, 0.10);
-                border-radius: 4px;
-            }}
-            QSlider::groove:horizontal {{
-                height: 4px;
-                background: rgba(111, 78, 55, 0.16);
-                border-radius: 2px;
-            }}
-            QSlider::handle:horizontal {{
-                width: 12px;
-                height: 12px;
-                margin: -4px 0;
-                background: #8B5A2B;
-                border-radius: 6px;
-            }}
-        """)
-        self.update()
+    def summon_window(self) -> None:
+        if not self.isVisible():
+            self.showNormal()
+        if self.is_collapsed:
+            self.toggle_collapse()
+        if hasattr(self, "pet_manager") and self.pet_manager is not None:
+            self.pet_manager.on_memo_visibility_changed()
+        self.raise_()
+        self.activateWindow()
 
-    def toggle_collapse(self):
+    def summon_and_quick_new(self) -> None:
+        was_collapsed = self.is_collapsed
+        self.summon_window()
+        if was_collapsed:
+            QTimer.singleShot(260, self.add_new_task)
+        else:
+            self.add_new_task()
+
+    def toggle_collapse(self) -> None:
         if not self.is_collapsed:
-            # 保存当前状态
             self.old_size = self.size()
             self.old_pos = self.pos()
-            self.old_acrylic = self.opacity_slider.value()
-            
-            if not hasattr(self, 'collapse_icon_btn'):
-                self.collapse_icon_btn = CollapseIconBtn(self)
-                self.collapse_icon_btn.clicked.connect(self.toggle_collapse)
+            self._in_collapse_transition = True
+            self._clear_resize_cursor()
 
-            icon_size = self.collapse_icon_btn.apply_avatar_mode()
-            icon_width = icon_size.width()
-            icon_height = icon_size.height()
-            
-            # 计算目标位置（吸附到屏幕边缘）
-            screen = QApplication.primaryScreen().availableGeometry()
+            # 折叠前临时放开最小尺寸约束，允许平滑缩小至桌宠图标尺寸
+            self.setMinimumSize(1, 1)
+
+            collapse_btn_widget = self.pet_manager.ensure_collapse_button()
+            icon_size = collapse_btn_widget.apply_avatar_mode()
+            icon_width, icon_height = icon_size.width(), icon_size.height()
+
+            screen_obj = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+            screen = screen_obj.availableGeometry()
             center_x = self.x() + self.width() / 2
             center_y = self.y() + self.height() / 2
-            
-            # 吸附到最近的边缘
+
             margin = 5
-            current_edge = 'left'
-            if center_x < screen.width() / 2:
-                # 左边缘
+            if center_x < screen.left() + screen.width() / 2:
                 target_x = screen.left() + margin
-                current_edge = 'left'
+                current_edge = "left"
             else:
-                # 右边缘
                 target_x = screen.right() - icon_width - margin
-                current_edge = 'right'
-            
+                current_edge = "right"
+
             target_y = int(center_y - icon_height / 2)
             target_y = max(screen.top() + margin, min(target_y, screen.bottom() - icon_height - margin))
-            
-            # 隐藏内容区
+
             self.sidebar.hide()
             self.content_area.hide()
-            
-            # 设置当前边缘，用于限制拖动
-            self.collapse_icon_btn.set_edge(current_edge)
-            self.collapse_icon_btn.show()
-            
-            # 更新窗口样式为圆角长方形
-            self.central_widget.setStyleSheet("""
-                #centralWidget {
-                    background: transparent;
-                    border-radius: 12px;
-                    border: none;
-                }
-            """)
-            
-            # 使用动画过渡
-            self.collapse_animation = QPropertyAnimation(self, b"geometry")
-            self.collapse_animation.setDuration(250)
+
+            collapse_btn_widget.set_edge(current_edge)
+            collapse_btn_widget.show()
+            self.central_widget.setStyleSheet(COLLAPSED_CENTRAL_QSS)
+
+            self.collapse_animation = QPropertyAnimation(self, b"geometry", self)
+            self.collapse_animation.setDuration(240)
             self.collapse_animation.setEasingCurve(QEasingCurve.OutCubic)
             self.collapse_animation.setStartValue(QRect(self.pos(), self.size()))
             self.collapse_animation.setEndValue(QRect(target_x, target_y, icon_width, icon_height))
+            self.collapse_animation.finished.connect(self._on_collapse_anim_finished)
             self.collapse_animation.start()
-            
-            # 动画结束后更新圆角遮罩
-            QTimer.singleShot(260, self.apply_rounded_mask)
-            
+
             self.is_collapsed = True
+            self.events.memo_collapsed_changed.emit(True)
         else:
-            # 展开：恢复原始大小
-            if hasattr(self.collapse_icon_btn, "_pet_timer"):
-                self.collapse_icon_btn._pet_timer.stop()
-            if hasattr(self.collapse_icon_btn, "_idle_delay_timer"):
-                self.collapse_icon_btn._idle_delay_timer.stop()
-            self.collapse_icon_btn.hide()
-            
-            # 恢复窗口样式
+            self._in_collapse_transition = True
+            if self.pet_manager.collapse_button is not None:
+                self.pet_manager.collapse_button.stop_animations()
+                self.pet_manager.collapse_button.hide()
+
             self.update_style()
-            
-            # 显示内容
             self.sidebar.show()
             self.content_area.show()
-            
-            # 使用动画过渡
-            self.expand_animation = QPropertyAnimation(self, b"geometry")
-            self.expand_animation.setDuration(250)
+
+            target_rect = self._clamp_rect_to_screen(QRect(self.old_pos, self.old_size))
+
+            self.expand_animation = QPropertyAnimation(self, b"geometry", self)
+            self.expand_animation.setDuration(240)
             self.expand_animation.setEasingCurve(QEasingCurve.OutCubic)
             self.expand_animation.setStartValue(QRect(self.pos(), self.size()))
-            self.expand_animation.setEndValue(QRect(self.old_pos, self.old_size))
+            self.expand_animation.setEndValue(target_rect)
+            self.expand_animation.finished.connect(self._on_expand_anim_finished)
             self.expand_animation.start()
-            
-            # 动画结束后更新圆角遮罩
-            QTimer.singleShot(260, self.apply_rounded_mask)
-            
+
             self.is_collapsed = False
+            self.events.memo_collapsed_changed.emit(False)
 
-    def check_reminders(self):
-        if getattr(self, 'is_dragging', False):
+    def _on_collapse_anim_finished(self) -> None:
+        self._in_collapse_transition = False
+        self.apply_rounded_mask()
+
+    def _on_expand_anim_finished(self) -> None:
+        self._in_collapse_transition = False
+        self.setMinimumSize(self.MIN_EXPANDED_WIDTH, self.MIN_EXPANDED_HEIGHT)
+        self.apply_rounded_mask()
+        self._schedule_window_state_save()
+
+    # ==================== 窗口尺寸位置记忆与防越界保护 ====================
+    def _clamp_rect_to_screen(self, rect: QRect) -> QRect:
+        w = max(self.MIN_EXPANDED_WIDTH, rect.width())
+        h = max(self.MIN_EXPANDED_HEIGHT, rect.height())
+
+        screen_obj = QApplication.screenAt(rect.center()) or QApplication.primaryScreen()
+        if screen_obj is None:
+            return QRect(rect.x(), rect.y(), w, h)
+
+        avail = screen_obj.availableGeometry()
+        w = min(w, max(self.MIN_EXPANDED_WIDTH, avail.width() - 16))
+        h = min(h, max(self.MIN_EXPANDED_HEIGHT, avail.height() - 16))
+        x = max(avail.left() + 4, min(rect.x(), avail.right() - w - 4))
+        y = max(avail.top() + 4, min(rect.y(), avail.bottom() - h - 4))
+        return QRect(x, y, w, h)
+
+    def _restore_window_geometry(self) -> None:
+        geom = self._safe_get_setting("window_geometry", None)
+        if isinstance(geom, dict):
+            try:
+                raw_rect = QRect(
+                    int(geom.get("x", 120)),
+                    int(geom.get("y", 120)),
+                    int(geom.get("width", self.DEFAULT_WIDTH)),
+                    int(geom.get("height", self.DEFAULT_HEIGHT)),
+                )
+                safe_rect = self._clamp_rect_to_screen(raw_rect)
+                self.setGeometry(safe_rect)
+                self.old_pos = safe_rect.topLeft()
+                self.old_size = safe_rect.size()
+                return
+            except (TypeError, ValueError):
+                pass
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = avail.right() - self.DEFAULT_WIDTH - 48
+            y = avail.top() + max(48, (avail.height() - self.DEFAULT_HEIGHT) // 4)
+            self.setGeometry(x, y, self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
+            self.old_pos = self.pos()
+            self.old_size = self.size()
+
+    def _schedule_window_state_save(self) -> None:
+        if self.is_collapsed or self._in_collapse_transition or not self.isVisible():
             return
+        self._geom_save_timer.start()
 
-        tasks = self.data_manager.get_active_tasks()
-        now = datetime.now()
-        should_shake = False
-        
-        for task in tasks:
-            if task.get("due_date"):
-                due = datetime.fromisoformat(task["due_date"])
-                if due <= now:
-                    should_shake = True
-                    break
-        
-        if should_shake:
-            self.shake_window()
+    def _persist_window_state(self) -> None:
+        if self.is_collapsed or self._in_collapse_transition:
+            return
+        g = self.geometry()
+        if g.width() >= self.MIN_EXPANDED_WIDTH and g.height() >= self.MIN_EXPANDED_HEIGHT:
+            self._safe_set_setting(
+                "window_geometry",
+                {
+                    "x": g.x(),
+                    "y": g.y(),
+                    "width": g.width(),
+                    "height": g.height(),
+                },
+            )
+        self._safe_set_setting("bg_opacity_slider", int(self.opacity_slider.value()))
 
-    def shake_window(self):
+    # ==================== 无边框四边/四角拖拽调整大小 ====================
+    def _hit_test_resize_edges(self, win_pos: QPoint) -> str:
+        if self.is_collapsed or self._in_collapse_transition:
+            return ""
+        r = self.rect()
+        m = self.RESIZE_MARGIN
+        x, y, w, h = win_pos.x(), win_pos.y(), r.width(), r.height()
+        if x < 0 or y < 0 or x > w or y > h:
+            return ""
+
+        edges = ""
+        if y <= m:
+            edges += "T"
+        elif y >= h - m:
+            edges += "B"
+        if x <= m:
+            edges += "L"
+        elif x >= w - m:
+            edges += "R"
+        return edges
+
+    @staticmethod
+    def _cursor_for_edges(edges: str):
+        if edges in ("TL", "BR"):
+            return Qt.SizeFDiagCursor
+        if edges in ("TR", "BL"):
+            return Qt.SizeBDiagCursor
+        if edges in ("L", "R"):
+            return Qt.SizeHorCursor
+        if edges in ("T", "B"):
+            return Qt.SizeVerCursor
+        return None
+
+    def _set_resize_cursor(self, cursor_shape) -> None:
+        if not self._edge_cursor_active:
+            QApplication.setOverrideCursor(cursor_shape)
+            self._edge_cursor_active = True
+        else:
+            QApplication.changeOverrideCursor(cursor_shape)
+
+    def _clear_resize_cursor(self) -> None:
+        if self._edge_cursor_active:
+            QApplication.restoreOverrideCursor()
+            self._edge_cursor_active = False
+
+    def _apply_edge_resize(self, global_pos: QPoint) -> None:
+        delta = global_pos - self._resize_start_mouse
+        start = QRect(self._resize_start_geom)
+        left, top, right, bottom = start.left(), start.top(), start.right(), start.bottom()
+
+        if "L" in self._resizing_edges:
+            max_left = right - self.MIN_EXPANDED_WIDTH + 1
+            left = min(max_left, left + delta.x())
+        elif "R" in self._resizing_edges:
+            min_right = left + self.MIN_EXPANDED_WIDTH - 1
+            right = max(min_right, right + delta.x())
+
+        if "T" in self._resizing_edges:
+            max_top = bottom - self.MIN_EXPANDED_HEIGHT + 1
+            top = min(max_top, top + delta.y())
+        elif "B" in self._resizing_edges:
+            min_bottom = top + self.MIN_EXPANDED_HEIGHT - 1
+            bottom = max(min_bottom, bottom + delta.y())
+
+        new_rect = QRect(QPoint(left, top), QPoint(right, bottom))
+        if new_rect != self.geometry():
+            self.setGeometry(new_rect)
+
+    def eventFilter(self, watched, event) -> bool:
+        # 1. 搜索输入框 Esc 关闭并清空
+        if watched is self.search_input and event.type() == QEvent.KeyPress:
+            if event.key() == Qt.Key_Escape:
+                self.close_search_bar()
+                return True
+
+        # 2. 主窗口四边/四角拖拽缩放拦截（卡片正在拖拽重排时绝不拦截）
+        task_list = getattr(self, "task_list", None)
+        if task_list is not None and getattr(task_list, "_is_dragging_card", False):
+            return super().eventFilter(watched, event)
+
+        if isinstance(watched, QWidget) and watched.window() is self and not self.is_collapsed:
+            etype = event.type()
+            if etype == QEvent.MouseMove:
+                global_pos = event.globalPosition().toPoint()
+                if self._resizing_edges:
+                    self._apply_edge_resize(global_pos)
+                    return True
+                if event.buttons() == Qt.NoButton:
+                    win_pos = self.mapFromGlobal(global_pos)
+                    edges = self._hit_test_resize_edges(win_pos)
+                    cursor_shape = self._cursor_for_edges(edges)
+                    if cursor_shape is not None:
+                        self._set_resize_cursor(cursor_shape)
+                    else:
+                        self._clear_resize_cursor()
+            elif etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                global_pos = event.globalPosition().toPoint()
+                win_pos = self.mapFromGlobal(global_pos)
+                edges = self._hit_test_resize_edges(win_pos)
+                if edges:
+                    self._resizing_edges = edges
+                    self._resize_start_mouse = global_pos
+                    self._resize_start_geom = self.geometry()
+                    self.is_dragging = True
+                    cursor_shape = self._cursor_for_edges(edges)
+                    if cursor_shape is not None:
+                        self._set_resize_cursor(cursor_shape)
+                    return True
+            elif etype == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                if self._resizing_edges:
+                    self._resizing_edges = ""
+                    self.is_dragging = False
+                    self.old_size = self.size()
+                    self.old_pos = self.pos()
+                    self._clear_resize_cursor()
+                    self._schedule_window_state_save()
+                    return True
+            elif etype == QEvent.Leave and watched is self and not self._resizing_edges:
+                self._clear_resize_cursor()
+
+        return super().eventFilter(watched, event)
+
+    # ==================== 提醒、显隐与窗口移动事件 ====================
+    def on_tasks_overdue(self, _overdue_tasks: list) -> None:
+        if self.is_dragging or not self.isVisible():
+            return
+        self.load_tasks()
+        self.shake_window()
+
+    def shake_window(self) -> None:
         if self.animation and self.animation.state() == QPropertyAnimation.Running:
             return
 
-        self.animation = QPropertyAnimation(self, b"pos")
+        self.animation = QPropertyAnimation(self, b"pos", self)
         self.animation.setDuration(500)
         self.animation.setLoopCount(3)
         self.animation.setEasingCurve(QEasingCurve.InOutSine)
-        
+
         p = self.pos()
         self.animation.setKeyValueAt(0, p)
         self.animation.setKeyValueAt(0.25, p + QPoint(5, 0))
         self.animation.setKeyValueAt(0.5, p + QPoint(-5, 0))
         self.animation.setKeyValueAt(0.75, p + QPoint(5, 0))
         self.animation.setKeyValueAt(1, p)
-        
         self.animation.start()
-        
-        self.original_style = self.central_widget.styleSheet()
-        self.central_widget.setStyleSheet("""
-            #centralWidget {
-                background-color: rgba(196, 104, 68, 0.92);
-                border: 2px solid #B87333;
-                border-radius: 12px;
-            }
-        """)
-        QTimer.singleShot(1500, lambda: self.central_widget.setStyleSheet(self.original_style))
 
-    def setup_tray(self):
-        self.tray_icon = QSystemTrayIcon(self)
-        icon_path = os.path.join(BASE_DIR, "icon.png")
-        if os.path.isfile(icon_path):
-            self.tray_icon.setIcon(QIcon(icon_path))
-        
-        menu = QMenu()
-        restore_action = QAction("显示/隐藏", self)
-        restore_action.triggered.connect(self.toggle_visibility)
-        quit_action = QAction("退出", self)
-        quit_action.triggered.connect(QApplication.instance().quit)
-        
-        menu.addAction(restore_action)
-        menu.addAction(quit_action)
-        self.tray_icon.setContextMenu(menu)
-        self.tray_icon.show()
-        
-        self.tray_icon.activated.connect(self.tray_activated)
+        if not self.is_collapsed:
+            original_style = self.central_widget.styleSheet()
+            self.central_widget.setStyleSheet(ALERT_SHAKE_QSS)
+            QTimer.singleShot(
+                1500,
+                lambda: not self.is_collapsed and self.central_widget.setStyleSheet(original_style),
+            )
 
-    def tray_activated(self, reason):
-        if reason == QSystemTrayIcon.Trigger:
-            self.toggle_visibility()
-
-    def toggle_visibility(self):
+    def toggle_visibility(self) -> None:
         if self.isVisible():
             self.hide()
         else:
             self.showNormal()
+            self.raise_()
             self.activateWindow()
+        if hasattr(self, "pet_manager") and self.pet_manager is not None:
+            self.pet_manager.on_memo_visibility_changed()
 
-    def hide_to_tray(self):
+    def hide_to_tray(self) -> None:
+        self._clear_resize_cursor()
         self.hide()
+        if hasattr(self, "pet_manager") and self.pet_manager is not None:
+            self.pet_manager.on_memo_visibility_changed()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and not self._resizing_edges:
+            # 若点击位置处于任务卡片上，绝不触发主窗口拖动
+            if not self.is_collapsed and hasattr(self, "task_list"):
+                global_pt = event.globalPosition().toPoint()
+                target_w = QApplication.widgetAt(global_pt)
+                curr = target_w
+                while curr is not None and curr is not self:
+                    if curr.__class__.__name__ == "TaskItemWidget":
+                        return
+                    curr = curr.parentWidget()
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self.is_dragging = True
             event.accept()
 
-    def mouseMoveEvent(self, event):
-        if event.buttons() == Qt.LeftButton and self._drag_pos:
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() == Qt.LeftButton and self._drag_pos and not self._resizing_edges:
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
 
-    def mouseReleaseEvent(self, event):
-        self._drag_pos = None
-        self.is_dragging = False
+    def mouseReleaseEvent(self, event) -> None:
+        if self._drag_pos is not None:
+            self._drag_pos = None
+            self.is_dragging = False
+            if not self.is_collapsed:
+                self.old_pos = self.pos()
+                self._schedule_window_state_save()
 
-    def showEvent(self, event):
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._schedule_window_state_save()
+
+    def showEvent(self, event) -> None:
         super().showEvent(event)
-        # 设置圆角遮罩
-        QTimer.singleShot(50, self.apply_rounded_mask)
+        if hasattr(self, "pet_manager") and self.pet_manager is not None:
+            self.pet_manager.on_memo_visibility_changed()
+        QTimer.singleShot(30, self.apply_rounded_mask)
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        # 更新圆角遮罩
         self.apply_rounded_mask()
+        self._schedule_window_state_save()
 
-    def apply_rounded_mask(self):
-        """应用圆角遮罩"""
-        radius = 12
-        rect = self.rect()
-        
-        # 创建圆角矩形遮罩
-        bitmap = QBitmap(rect.width(), rect.height())
-        bitmap.fill(Qt.color0)  # 填充透明
-        
-        painter = QPainter(bitmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(Qt.color1)  # 填充不透明区域
-        painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(rect, radius, radius)
-        painter.end()
-        
-        self.setMask(QRegion(bitmap))
+    def _on_app_about_to_quit(self) -> None:
+        if self._geom_save_timer.isActive():
+            self._geom_save_timer.stop()
+            self._persist_window_state()
+        self.reminder_service.stop()
+        self.pet_manager.shutdown()
+        self.hotkey_service.unregister()
+
+    def closeEvent(self, event) -> None:
+        self._clear_resize_cursor()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        super().closeEvent(event)
+
+    def apply_rounded_mask(self) -> None:
+        radius = 12 if self.is_collapsed else 14
+        apply_rounded_bitmap_mask(self, radius=radius)
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)

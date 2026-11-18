@@ -1,12 +1,33 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+import os
+import sys
+
+# Limit DLL discovery to Windows and this Python installation. Other tools on PATH
+# can ship same-named, incompatible libraries (such as Poppler's icuuc.dll).
+if os.name == "nt":
+    _windows_dir = os.environ["SystemRoot"]
+    os.environ["PATH"] = os.pathsep.join([
+        os.path.join(_windows_dir, "System32"),
+        _windows_dir,
+        os.path.dirname(sys.executable),
+        sys.base_prefix,
+        os.path.join(sys.base_prefix, "DLLs"),
+    ])
+
+
 a = Analysis(
     ['src\\main.py'],
-    pathex=[],
+    pathex=['src'],
     binaries=[],
-    datas=[],
-    hiddenimports=['keyboard'],
+    datas=[
+        ('pets/lu-siyu', 'pets/lu-siyu'),
+        ('pets/lu-siyu-moe/pet_manifest.json', 'pets/lu-siyu-moe'),
+        ('pets/lu-siyu-moe/assets', 'pets/lu-siyu-moe/assets'),
+        ('icon.png', '.'),
+    ],
+    hiddenimports=['keyboard', 'PySide6.QtSvg', 'PySide6.QtNetwork'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -23,6 +44,7 @@ exe = EXE(
     a.datas,
     [],
     name='备忘录',
+    icon='icon.png',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
