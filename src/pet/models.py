@@ -10,9 +10,9 @@ from core.paths import get_pet_search_roots
 
 @dataclass
 class PetPackageInfo:
-    mode_id: str                # 设置存储标识，兼容旧版 "codex_pet"、"jiabei" 以及新版 "lu-siyu-moe"
+    mode_id: str                # 设置存储标识："lu-siyu-live" | "jiabei"
     display_name: str           # UI 显示名称
-    kind: str                   # "badge" | "spritesheet" | "moe_illust"
+    kind: str                   # "live_webp" | "badge"
     root_dir: str = ""
     spritesheet_path: str = ""
     manifest_path: str = ""
@@ -53,7 +53,7 @@ ACHIEVEMENTS: list[AchievementDef] = [
     AchievementDef("first_meet", "初见思妤", "初次在桌面书角与陆思妤相遇", "sparkle"),
     AchievementDef("first_pat", "温暖摸头", "第一次轻抚思妤的脑袋", "heart"),
     AchievementDef("pat_10", "揉乱发丝", "累计摸头互动达到 10 次", "heart"),
-    AchievementDef("first_feed", "栗子甜香", "第一次投喂思妤最爱的栗子蛋糕", "coffee"),
+    AchievementDef("first_feed", "甜蜜投喂", "第一次投喂思妤最爱的小蛋糕", "coffee"),
     AchievementDef("feed_10", "专属投喂官", "累计投喂下午茶甜点达到 10 次", "coffee"),
     AchievementDef("task_1", "第一张勾掉的便签", "思妤见证你完成第 1 项备忘录任务", "check"),
     AchievementDef("task_10", "行动派达人", "思妤见证你累计完成 10 项备忘录任务", "award"),
@@ -78,7 +78,7 @@ TIME_GREETINGS: dict[str, list[str]] = {
         "叮～午间休息时间！吃饱饭再继续推进待办吧～",
     ],
     "afternoon": [
-        "下午好，来杯暖茶配块栗子蛋糕吧，剩下的待办我们慢慢清掉～",
+        "下午好，来杯暖茶配块小蛋糕吧，剩下的待办我们慢慢清掉～",
         "午后容易犯困的话，伸个懒腰，我陪你把小目标一个个勾掉！",
         "下午茶时光到啦～看看备忘录，今天进度很稳哦！",
     ],
@@ -246,7 +246,7 @@ def is_late_night_sleep_window(now_dt: datetime | None = None) -> bool:
 
 
 def discover_pet_packages() -> dict[str, PetPackageInfo]:
-    """扫描 pets/ 目录，统一发现旧版精灵图角色包、新版多姿态立绘包，并附带内置加贝文字形象。"""
+    """扫描 pets/ 目录发现当前动态桌宠包，并附带内置加贝文字徽章形象。"""
     packages: dict[str, PetPackageInfo] = {}
 
     for search_root in get_pet_search_roots():
@@ -260,61 +260,29 @@ def discover_pet_packages() -> dict[str, PetPackageInfo]:
             if not os.path.isdir(pet_dir):
                 continue
 
-            # 1) 新版 dsh-whale-musume 风格多姿态立绘包 (pet_manifest.json)
             manifest_file = os.path.join(pet_dir, "pet_manifest.json")
             if os.path.isfile(manifest_file):
                 try:
                     with open(manifest_file, "r", encoding="utf-8") as f:
                         manifest = json.load(f)
                     mode_id = manifest.get("id") or folder_name
+                    pkg_kind = manifest.get("kind") or "live_webp"
                     if mode_id not in packages:
                         packages[mode_id] = PetPackageInfo(
                             mode_id=mode_id,
                             display_name=manifest.get("displayName", folder_name),
-                            kind="moe_illust",
+                            kind=pkg_kind,
                             root_dir=pet_dir,
                             manifest_path=manifest_file,
                             manifest_data=manifest,
                         )
-                    continue
                 except (OSError, json.JSONDecodeError, TypeError):
                     pass
 
-            # 2) 旧版 Codex Pet 8×9 精灵表角色包 (pet.json)
-            legacy_json = os.path.join(pet_dir, "pet.json")
-            if os.path.isfile(legacy_json):
-                try:
-                    with open(legacy_json, "r", encoding="utf-8") as f:
-                        meta = json.load(f)
-                    sheet_rel = meta.get("spritesheetPath", "spritesheet.webp")
-                    sheet_path = os.path.join(pet_dir, sheet_rel)
-                    if os.path.isfile(sheet_path):
-                        # 对 lu-siyu 保持与历史配置键 "codex_pet" 的向后兼容
-                        mode_id = "codex_pet" if folder_name == "lu-siyu" else folder_name
-                        display_name = meta.get("displayName", folder_name)
-                        if folder_name == "lu-siyu" and "lu-siyu-moe" in packages:
-                            display_name = f"{display_name}（经典精灵图）"
-                        if mode_id not in packages:
-                            packages[mode_id] = PetPackageInfo(
-                                mode_id=mode_id,
-                                display_name=display_name,
-                                kind="spritesheet",
-                                root_dir=pet_dir,
-                                spritesheet_path=sheet_path,
-                                manifest_data=meta,
-                            )
-                except (OSError, json.JSONDecodeError, TypeError):
-                    pass
-
-    # 若扫描顺序先遇到 lu-siyu 后遇到 lu-siyu-moe，区分两者的显示名方便用户识别
-    if "codex_pet" in packages and "lu-siyu-moe" in packages:
-        if packages["codex_pet"].display_name == "陆思妤":
-            packages["codex_pet"].display_name = "陆思妤（经典精灵图）"
-
-    # 3) 内置极简「加贝」文字徽章形象
+    # 内置极简「加贝」文字徽章形象
     packages["jiabei"] = PetPackageInfo(
         mode_id="jiabei",
-        display_name="加贝（文字徽章）",
+        display_name="加贝",
         kind="badge",
     )
 

@@ -1,0 +1,189 @@
+{
+  "id": "lu-siyu-live",
+  "displayName": "陆思妤",
+  "kind": "live_webp",
+  "style": "dsh-pet-omni-v1-live",
+  "version": "3.0.0",
+  "size": [
+    480,
+    360
+  ],
+  "peekTuckPx": 52,
+  "states": [
+    {
+      "id": "idle",
+      "label": "日常静立待机",
+      "webp": "assets/idle.webp",
+      "png": "assets/idle_poster.png",
+      "quotes": [
+        "今天也有我陪着你一起努力哦～",
+        "累了的话，随时记在备忘录里交给我就好。",
+        "（轻轻推了推眼镜）今天的计划进展顺利吗？"
+      ]
+    },
+    {
+      "id": "idle_random",
+      "label": "随机休闲小动作",
+      "variants": [
+        "assets/idle_tilt.webp",
+        "assets/idle_wave.webp"
+      ],
+      "webp": "assets/idle_tilt.webp",
+      "quotes": [
+        "嗯哼～让我看看桌面上有什么好玩的～",
+        "嗨～我一直都在这里陪着你哦！"
+      ]
+    },
+    {
+      "id": "happy",
+      "label": "开心跃动",
+      "webp": "assets/happy.webp",
+      "quotes": [
+        "耶！又完成了一项待办，你超棒的！",
+        "好开心呀～继续保持这个节奏吧！"
+      ]
+    },
+    {
+      "id": "shy",
+      "label": "害羞惊讶",
+      "webp": "assets/shy.webp",
+      "quotes": [
+        "呀！突然戳我干嘛啦，吓我一跳～",
+        "呜……别老逗我啦，人家会害羞的！"
+      ]
+    },
+    {
+      "id": "petting",
+      "label": "温柔摸头",
+      "webp": "assets/headpat.webp",
+      "quotes": [
+        "唔……摸头好舒服呀，谢谢夸奖～",
+        "嘿嘿，被你摸头的话，感觉干劲满满呢！"
+      ]
+    },
+    {
+      "id": "sleeping",
+      "label": "原地打瞌睡",
+      "variants": [
+        "assets/sleep_v1.webp",
+        "assets/sleep_v3.webp"
+      ],
+      "webp": "assets/sleep_v1.webp",
+      "quotes": [
+        "呼……先小憩一会儿，有事随时点我醒来哦……",
+        "Zzz……梦里也在帮你整理便签呢……"
+      ]
+    },
+    {
+      "id": "eating",
+      "label": "投喂小蛋糕",
+      "webp": "assets/eating.webp",
+      "quotes": [
+        "哇！从天而降的草莓奶油小蛋糕！太好吃啦～",
+        "幸福感拉满～谢谢你的投喂呀！"
+      ]
+    },
+    {
+      "id": "remind",
+      "label": "到期提醒",
+      "webp": "assets/shy.webp",
+      "quotes": [
+        "叮咚！有待办快到时间啦，快来看看吧！",
+        "提醒一下哦，备忘录里有重要事项到期啦！"
+      ]
+    },
+    {
+      "id": "peek",
+      "label": "左边缘固定手探头",
+      "align": "left",
+      "png": "assets/peek.png",
+      "body_png": "assets/peek_body.png",
+      "hands_png": "assets/peek_hands.png",
+      "tuck_px": 52,
+      "quotes": [
+        "悄悄扒着屏幕边瞄一眼～需要我展开备忘录吗？",
+        "被你发现啦！点我就能打开备忘录哦～"
+      ]
+    },
+    {
+      "id": "peek_right",
+      "label": "右边缘固定手探头",
+      "align": "right",
+      "png": "assets/peek_right.png",
+      "body_png": "assets/peek_right_body.png",
+      "hands_png": "assets/peek_right_hands.png",
+      "tuck_px": 52,
+      "quotes": [
+        "偷偷扒着右边框瞄你一眼～",
+        "被发现啦！随时叫我出来帮你记事哦～"
+      ]
+    },
+    {
+      "id": "drag_up",
+      "label": "拎起上升",
+      "webp": "assets/drag_up.webp",
+      "quotes": [
+        "咦？怎么突然把我拎起来啦～",
+        "呜哇，要带我去屏幕哪边呀？"
+      ]
+    },
+    {
+      "id": "drag_loop",
+      "label": "拎起悬空",
+      "webp": "assets/drag_loop.webp",
+      "quotes": [
+        "晃呀晃呀～要放我去哪里呀？"
+      ]
+    },
+    {
+      "id": "drag_down",
+      "label": "松手降落",
+      "webp": "assets/drag_down.webp",
+      "quotes": [
+        "稳稳落地啦～"
+      ]
+    },
+    {
+      "id": "drag",
+      "label": "拎起悬空",
+      "webp": "assets/drag_loop.webp",
+      "quotes": [
+        "咦？怎么突然把我拎起来啦～",
+        "呜哇，要带我去屏幕哪边呀？"
+      ]
+    },
+    {
+      "id": "working_enter",
+      "label": "打开电脑进入专注",
+      "webp": "assets/working_enter.webp",
+      "quotes": [
+        "专注番茄钟启动！我陪你一起安静推进任务～"
+      ]
+    },
+    {
+      "id": "working_loop",
+      "label": "专注敲键盘循环",
+      "webp": "assets/working_loop.webp",
+      "quotes": [
+        "哒哒哒……有我在桌角陪着你，效率翻倍！"
+      ]
+    },
+    {
+      "id": "working_exit",
+      "label": "收起电脑结束专注",
+      "webp": "assets/working_exit.webp",
+      "quotes": [
+        "收好电脑啦～辛苦咯！"
+      ]
+    },
+    {
+      "id": "working",
+      "label": "专注敲键盘",
+      "webp": "assets/working_loop.webp",
+      "quotes": [
+        "专注番茄钟启动！我陪你一起安静推进任务～",
+        "哒哒哒……有我在桌角陪着你，效率翻倍！"
+      ]
+    }
+  ]
+}

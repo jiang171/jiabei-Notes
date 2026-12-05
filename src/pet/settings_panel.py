@@ -59,8 +59,8 @@ class PetSettingsPanel(QWidget):
         packages = self.pet_manager.get_available_packages()
         current_mode = self.pet_manager.get_avatar_mode()
 
-        # 展示顺序：新版元气Q版 -> 经典精灵图 -> 加贝文字 -> 其它扩展包
-        preferred_order = ["lu-siyu-moe", "codex_pet", "jiabei"]
+        # 展示顺序：当前灵动桌宠 -> 加贝文字徽章
+        preferred_order = ["lu-siyu-live", "jiabei"]
         ordered_ids = [pid for pid in preferred_order if pid in packages] + [
             pid for pid in packages if pid not in preferred_order
         ]

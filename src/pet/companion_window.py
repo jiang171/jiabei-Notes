@@ -1,7 +1,7 @@
 """独立常驻桌面陪伴窗口：支持边缘探头校准、悬停探出、摸头杀手势、专注陪伴与右键互动菜单。"""
 import weakref
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QCursor, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -22,6 +22,7 @@ class PetCompanionWindow(QWidget):
         self._renderer: BasePetRenderer | None = None
         self._bubble = PetBubble(enabled_checker=lambda: bool(self.pet_manager and self.pet_manager.is_bubble_enabled()))
         self._edge_controller = EdgePeekController(self, parent=self)
+        self._edge_controller.hover_changed.connect(self._on_peek_hover_changed)
         self._headpat_detector = HeadpatGestureDetector()
 
         self._drag_pos: QPoint | None = None
@@ -30,6 +31,15 @@ class PetCompanionWindow(QWidget):
         self._is_dragging = False
         self._placed_initial = False
         self._menu_open = False
+
+        self._drag_neck_anim = QVariantAnimation(self)
+        self._drag_neck_anim.setDuration(110)
+        self._drag_neck_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._drag_neck_anim.valueChanged.connect(self._on_drag_neck_anim_value)
+
+        self._drop_anim = QPropertyAnimation(self, b"pos", self)
+        self._drop_anim.setDuration(260)
+        self._drop_anim.setEasingCurve(QEasingCurve.OutQuad)
 
         self.setWindowTitle("加贝桌宠")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -100,6 +110,7 @@ class PetCompanionWindow(QWidget):
         scale = self.pet_manager.get_pet_scale_percent()
         self._renderer = create_renderer_for_package(pkg, parent=self)
         self._renderer.frame_updated.connect(self.update)
+        self._renderer.playback_finished.connect(self.pet_manager.on_renderer_playback_finished)
 
         size = self._renderer.target_size(scale)
         self.setFixedSize(size)
@@ -109,7 +120,15 @@ class PetCompanionWindow(QWidget):
         right_edge = screen.left() + screen.width()
         top_edge = screen.top()
         bottom_edge = screen.top() + screen.height()
-        margin = 12
+        pad_l, pad_t, pad_r, pad_b = self._renderer.get_edge_padding_ratios()
+        pl = int(round(size.width() * pad_l))
+        pt = int(round(size.height() * pad_t))
+        pr = int(round(size.width() * pad_r))
+        pb = int(round(size.height() * pad_b))
+        min_x = left_edge - pl if pl > 0 else left_edge + 12
+        max_x = right_edge - size.width() + pr if pr > 0 else right_edge - size.width() - 12
+        min_y = top_edge - pt if pt > 0 else top_edge + 12
+        max_y = bottom_edge - size.height() + pb if pb > 0 else bottom_edge - size.height() - 12
 
         if old_center is not None:
             if prev_side == "left":
@@ -117,17 +136,14 @@ class PetCompanionWindow(QWidget):
             elif prev_side == "right":
                 x = right_edge - size.width()
             else:
-                x = max(left_edge + margin, min(old_center.x() - size.width() // 2, right_edge - size.width() - margin))
-            y = max(top_edge + margin, min(old_center.y() - size.height() // 2, bottom_edge - size.height() - margin))
+                x = max(min_x, min(old_center.x() - size.width() // 2, max_x))
+            y = max(min_y, min(old_center.y() - size.height() // 2, max_y))
         else:
             saved_pos = self.pet_manager.data_manager.get_setting("companion_pos")
             if isinstance(saved_pos, list) and len(saved_pos) == 2:
                 raw_x, raw_y = int(saved_pos[0]), int(saved_pos[1])
-                if self._can_use_edge_peek():
-                    x = max(left_edge - size.width() // 2, min(raw_x, right_edge - size.width() // 2))
-                else:
-                    x = max(left_edge + margin, min(raw_x, right_edge - size.width() - margin))
-                y = max(top_edge + margin, min(raw_y, bottom_edge - size.height() - margin))
+                x = max(min_x, min(raw_x, max_x))
+                y = max(min_y, min(raw_y, max_y))
             else:
                 # 默认安置在右下桌角柔和位置（避免初始直接贴死右边缘）
                 x = right_edge - size.width() - 42
@@ -135,21 +151,76 @@ class PetCompanionWindow(QWidget):
             self._placed_initial = True
 
         self.move(QPoint(x, y))
-        self.apply_edge_snap(screen_rect=screen, persist=False)
+        self.apply_edge_snap(screen_rect=screen, persist=False, from_peek=prev_side in ("left", "right"))
         if not self.isVisible() and self._renderer is not None:
             self._renderer.stop()
         self.update()
 
-    def apply_edge_snap(self, screen_rect: QRect | None = None, *, persist: bool = True) -> str | None:
+    def _on_peek_hover_changed(self, hovered: bool, animate: bool) -> None:
+        if self._renderer is not None:
+            self._renderer.set_peek_hovered(hovered, animate=animate)
+
+    def _clamp_drag_position(self, raw_pos: QPoint, screen: QRect) -> QPoint:
+        win_w = self.width()
+        win_h = self.height()
+        pad_l, pad_t, pad_r, pad_b = (
+            self._renderer.get_edge_padding_ratios() if self._renderer is not None else (0.0, 0.0, 0.0, 0.0)
+        )
+        pl = int(round(win_w * pad_l))
+        pt = int(round(win_h * pad_t))
+        pr = int(round(win_w * pad_r))
+        pb = int(round(win_h * pad_b))
+        left_edge = screen.left()
+        right_edge = screen.left() + screen.width()
+        top_edge = screen.top()
+        bottom_edge = screen.top() + screen.height()
+        min_x = left_edge - pl if pl > 0 else left_edge
+        max_x = right_edge - win_w + pr if pr > 0 else right_edge - win_w
+        min_y = top_edge - pt if pt > 0 else top_edge
+        max_y = bottom_edge - win_h + pb if pb > 0 else bottom_edge - win_h
+        return QPoint(
+            max(min_x, min(raw_pos.x(), max_x)),
+            max(min_y, min(raw_pos.y(), max_y)),
+        )
+
+    def _on_drag_neck_anim_value(self, value) -> None:
+        if not self._is_dragging or not isinstance(value, QPoint):
+            return
+        self._drag_pos = value
+        cur = self._last_drag_pos or QCursor.pos()
+        screen = get_available_screen_rect(cur)
+        self.move(self._clamp_drag_position(cur - self._drag_pos, screen))
+
+    def apply_edge_snap(
+        self,
+        screen_rect: QRect | None = None,
+        *,
+        persist: bool = True,
+        preserve_state: bool = False,
+        from_peek: bool = False,
+    ) -> str | None:
         can_peek = self._can_use_edge_peek()
-        side = self._edge_controller.snap_window(can_peek=can_peek, screen_rect=screen_rect)
+        internal_peek = bool(self._renderer is not None and self._renderer.uses_internal_peek())
+        pad = self._renderer.get_edge_padding_ratios() if self._renderer is not None else (0.0, 0.0, 0.0, 0.0)
+        eff_pad = (0.0, pad[1], 0.0, pad[3]) if (from_peek or self._edge_controller.is_peeking) else pad
+        side = self._edge_controller.snap_window(
+            can_peek=can_peek,
+            screen_rect=screen_rect,
+            internal_peek=internal_peek,
+            edge_padding=eff_pad,
+        )
+        if side in ("left", "right") and self.pet_manager.is_auto_sleeping:
+            self.pet_manager.notify_user_activity(wake_quote=False)
         if self._renderer is not None:
             resting = self.pet_manager.get_resting_state(side)
             self._renderer.set_default_state(resting)
-            if self.pet_manager.is_auto_sleeping:
-                self._renderer.set_state("sleeping", force=True, loop=True, return_to_idle=False)
-            else:
-                self._renderer.set_state(resting, force=True, loop=True, return_to_idle=False)
+            if side in ("left", "right") and internal_peek:
+                self._renderer.set_peek_hovered(False, animate=False)
+            if side in ("left", "right") or not preserve_state:
+                if self.pet_manager.is_auto_sleeping:
+                    self._renderer.set_state("sleeping", force=True, loop=False, return_to_idle=True, loops=1)
+                else:
+                    self._renderer.set_state(resting, force=True, loop=True, return_to_idle=False)
 
         if persist:
             save_x = self._edge_controller.popped_x if side in ("left", "right") else self.x()
@@ -168,6 +239,8 @@ class PetCompanionWindow(QWidget):
             self._renderer.stop()
 
     def stop_animations(self) -> None:
+        self._drag_neck_anim.stop()
+        self._drop_anim.stop()
         self._edge_controller.clear_peek_state()
         self._headpat_detector.reset()
         self._bubble.close_immediately()
@@ -221,6 +294,8 @@ class PetCompanionWindow(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._drag_neck_anim.stop()
+        self._drop_anim.stop()
         self._bubble.close_immediately()
         if self._renderer is not None:
             self._renderer.stop()
@@ -255,6 +330,8 @@ class PetCompanionWindow(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
+            self._drag_neck_anim.stop()
+            self._drop_anim.stop()
             self._edge_controller.stop()
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._press_pos = event.globalPosition().toPoint()
@@ -266,52 +343,75 @@ class PetCompanionWindow(QWidget):
 
     def mouseMoveEvent(self, event):
         if event.buttons() == Qt.NoButton:
-            local_pt = event.position()
-            if self._headpat_detector.feed_move(
-                local_pt.x(),
-                local_pt.y(),
-                self.width(),
-                self.height(),
-                buttons_pressed=False,
-            ):
-                self.pet_manager.handle_headpat(from_menu=False, host=self)
+            if not (self._edge_controller.is_peeking and self._edge_controller.uses_internal_peek):
+                local_pt = event.position()
+                if self._headpat_detector.feed_move(
+                    local_pt.x(),
+                    local_pt.y(),
+                    self.width(),
+                    self.height(),
+                    buttons_pressed=False,
+                ):
+                    self.pet_manager.handle_headpat(from_menu=False, host=self)
             event.accept()
             return
 
         if event.buttons() == Qt.LeftButton and self._drag_pos is not None:
             current_pos = event.globalPosition().toPoint()
             if not self._is_dragging and (current_pos - self._press_pos).manhattanLength() > 5:
+                was_peeking = self._edge_controller.is_peeking
                 self._is_dragging = True
                 self._edge_controller.clear_peek_state()
                 self.pet_manager.notify_user_activity(wake_quote=False)
+                if self._renderer is not None:
+                    nx, ny = self._renderer.get_drag_neck_ratio()
+                    neck_offset = QPoint(round(self.width() * nx), round(self.height() * ny))
+                    if was_peeking:
+                        # 从探头态拖出：立即以颈部对准鼠标，避免从侧边切换居中图时的瞬间位移
+                        self._drag_pos = neck_offset
+                    else:
+                        self._drag_neck_anim.stop()
+                        self._drag_neck_anim.setStartValue(QPoint(self._drag_pos))
+                        self._drag_neck_anim.setEndValue(neck_offset)
+                        self._drag_neck_anim.start()
 
             if self._is_dragging:
                 if self._last_drag_pos is not None and self._renderer is not None:
                     self._renderer.on_drag_delta(current_pos.x() - self._last_drag_pos.x())
                 self._last_drag_pos = current_pos
 
-                target = current_pos - self._drag_pos
                 screen = get_available_screen_rect(current_pos)
-                margin_x = 0 if self._can_use_edge_peek() else 4
-                margin_y = 4
-                left_edge = screen.left()
-                right_edge = screen.left() + screen.width()
-                top_edge = screen.top()
-                bottom_edge = screen.top() + screen.height()
-
-                x = max(left_edge + margin_x, min(target.x(), right_edge - self.width() - margin_x))
-                y = max(top_edge + margin_y, min(target.y(), bottom_edge - self.height() - margin_y))
-                self.move(x, y)
+                self.move(self._clamp_drag_position(current_pos - self._drag_pos, screen))
                 if self._bubble.isVisible():
                     self._bubble.close_immediately()
             event.accept()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
+            self._drag_neck_anim.stop()
             if self._is_dragging:
-                if self._renderer is not None:
-                    self._renderer.on_drag_end()
-                self.apply_edge_snap(persist=True)
+                side = self.apply_edge_snap(persist=False, preserve_state=True)
+                if side in ("left", "right"):
+                    if self._renderer is not None:
+                        self._renderer.on_drag_end(snapped_to_edge=True)
+                    save_x = self._edge_controller.popped_x
+                    self.pet_manager.data_manager.set_setting("companion_pos", [save_x, self.y()])
+                else:
+                    if self._renderer is not None:
+                        self._renderer.on_drag_end(snapped_to_edge=False)
+                    # 松手降落：角色位置向下平滑下落一段距离
+                    cur_pos = self.pos()
+                    screen = get_available_screen_rect(self)
+                    drop_px = max(14, round(self.height() * 0.16))
+                    final_pos = self._clamp_drag_position(QPoint(cur_pos.x(), cur_pos.y() + drop_px), screen)
+                    if final_pos != cur_pos and self.isVisible():
+                        self._drop_anim.stop()
+                        self._drop_anim.setStartValue(cur_pos)
+                        self._drop_anim.setEndValue(final_pos)
+                        self._drop_anim.start()
+                    else:
+                        self.move(final_pos)
+                    self.pet_manager.data_manager.set_setting("companion_pos", [final_pos.x(), final_pos.y()])
             else:
                 self.pet_manager.handle_click_interaction(host=self)
 

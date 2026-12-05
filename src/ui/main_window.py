@@ -859,6 +859,14 @@ class MainWindow(QMainWindow):
         else:
             self.add_new_task()
 
+    def save_collapsed_pet_pos(self, pos: QPoint, edge: str | None = None) -> None:
+        self._last_collapsed_pos = QPoint(pos)
+        if edge is None and self.pet_manager.collapse_button is not None:
+            edge = self.pet_manager.collapse_button.edge_controller.peek_side
+        self._last_collapsed_edge = edge
+        self._safe_set_setting("collapsed_pet_pos", [int(pos.x()), int(pos.y())])
+        self._safe_set_setting("collapsed_pet_edge", edge)
+
     def toggle_collapse(self) -> None:
         if not self.is_collapsed:
             self.old_size = self.size()
@@ -875,19 +883,53 @@ class MainWindow(QMainWindow):
 
             screen_obj = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
             screen = screen_obj.availableGeometry()
-            center_x = self.x() + self.width() / 2
-            center_y = self.y() + self.height() / 2
+            left_edge = screen.left()
+            right_edge = screen.left() + screen.width()
+            top_edge = screen.top()
+            bottom_edge = screen.top() + screen.height()
 
-            margin = 5
-            if center_x < screen.left() + screen.width() / 2:
-                target_x = screen.left() + margin
-                current_edge = "left"
+            pad_l, pad_t, pad_r, pad_b = (
+                collapse_btn_widget.renderer.get_edge_padding_ratios()
+                if collapse_btn_widget.renderer is not None
+                else (0.0, 0.0, 0.0, 0.0)
+            )
+            pl = int(round(icon_width * pad_l))
+            pt = int(round(icon_height * pad_t))
+            pr = int(round(icon_width * pad_r))
+            pb = int(round(icon_height * pad_b))
+            min_x = left_edge - pl if pl > 0 else left_edge
+            max_x = right_edge - icon_width + pr if pr > 0 else right_edge - icon_width
+            min_y = top_edge - pt if pt > 0 else top_edge
+            max_y = bottom_edge - icon_height + pb if pb > 0 else bottom_edge - icon_height
+
+            saved_pos = getattr(self, "_last_collapsed_pos", None)
+            saved_edge = getattr(self, "_last_collapsed_edge", None)
+            if saved_pos is None:
+                raw_pos = self._safe_get_setting("collapsed_pet_pos", None)
+                if isinstance(raw_pos, list) and len(raw_pos) == 2:
+                    saved_pos = QPoint(int(raw_pos[0]), int(raw_pos[1]))
+                    saved_edge = self._safe_get_setting("collapsed_pet_edge", None)
+
+            if saved_pos is not None:
+                if saved_edge == "left" and self.pet_manager.is_edge_peek_enabled():
+                    current_edge = "left"
+                    target_x = left_edge
+                    target_y = max(top_edge + 4, min(saved_pos.y(), bottom_edge - icon_height - 4))
+                elif saved_edge == "right" and self.pet_manager.is_edge_peek_enabled():
+                    current_edge = "right"
+                    target_x = right_edge - icon_width
+                    target_y = max(top_edge + 4, min(saved_pos.y(), bottom_edge - icon_height - 4))
+                else:
+                    current_edge = None
+                    target_x = max(min_x, min(saved_pos.x(), max_x))
+                    target_y = max(min_y, min(saved_pos.y(), max_y))
             else:
-                target_x = screen.right() - icon_width - margin
-                current_edge = "right"
-
-            target_y = int(center_y - icon_height / 2)
-            target_y = max(screen.top() + margin, min(target_y, screen.bottom() - icon_height - margin))
+                # 首次折叠且尚无历史位置：停留在当前备忘录中心附近，不强制贴边探头
+                center_x = self.x() + self.width() / 2
+                center_y = self.y() + self.height() / 2
+                current_edge = None
+                target_x = max(min_x, min(int(center_x - icon_width / 2), max_x))
+                target_y = max(min_y, min(int(center_y - icon_height / 2), max_y))
 
             self.sidebar.hide()
             self.content_area.hide()
@@ -907,6 +949,13 @@ class MainWindow(QMainWindow):
             self.is_collapsed = True
             self.events.memo_collapsed_changed.emit(True)
         else:
+            # 展开前先记住当前桌宠位置与是否贴边，下次折叠时精准回到此处
+            cb = self.pet_manager.collapse_button
+            cur_edge = None
+            if cb is not None:
+                cur_edge = cb.edge_controller.peek_side or getattr(cb, "_edge", None)
+            self.save_collapsed_pet_pos(self.pos(), edge=cur_edge)
+
             self._in_collapse_transition = True
             if self.pet_manager.collapse_button is not None:
                 self.pet_manager.collapse_button.stop_animations()
@@ -1232,6 +1281,12 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def apply_rounded_mask(self) -> None:
+        if self.is_collapsed:
+            btn = getattr(self, "pet_manager", None)
+            cb = btn.collapse_button if btn is not None else None
+            if cb is not None and cb.renderer is not None and cb.renderer.uses_internal_peek():
+                self.clearMask()
+                return
         radius = 12 if self.is_collapsed else 14
         apply_rounded_bitmap_mask(self, radius=radius)
 

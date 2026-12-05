@@ -5,7 +5,7 @@ import random
 import time
 import weakref
 
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -59,14 +59,14 @@ class PetParticleSystem:
         "heart": 0.24,
         "star": 0.20,
         "note": 0.26,
-        "zzz": 0.72,
+        "zzz": 3.0,
     }
 
     MAX_PARTICLES = {
         "heart": 7,
         "star": 8,
         "note": 7,
-        "zzz": 4,
+        "zzz": 1,
     }
 
     def __init__(self):
@@ -98,6 +98,8 @@ class PetParticleSystem:
                 self.burst(kind, count=2 if kind != "zzz" else 1)
             return
 
+        if self._mode == "zzz":
+            self._particles = [p for p in self._particles if p.kind != "zzz"]
         self._mode = kind
         self._spawn_accum = 0.0
         if kind is not None and initial_burst:
@@ -105,7 +107,7 @@ class PetParticleSystem:
             self.burst(kind, count=count)
 
     def burst(self, kind: str, count: int = 3) -> None:
-        limit = self.MAX_PARTICLES.get(kind, 8) + 2
+        limit = self.MAX_PARTICLES.get(kind, 8) + (0 if kind == "zzz" else 2)
         for i in range(count):
             if len(self._particles) >= limit:
                 break
@@ -433,7 +435,9 @@ class HeadpatGestureDetector:
 
 
 class EdgePeekController(QObject):
-    """屏幕左右边缘自动吸附（微藏 8% 窗口宽度）与悬停平滑探出动画控制器。"""
+    """屏幕左右边缘自动吸附（支持窗口整体微藏或内部双层固定手探头）与悬停平滑探出动画控制器。"""
+
+    hover_changed = Signal(bool, bool)  # (hovered, animate)
 
     SNAP_THRESHOLD_PX = 28
     HIDE_WIDTH_RATIO = 0.08
@@ -447,6 +451,7 @@ class EdgePeekController(QObject):
         self.tucked_x: int = 0
         self.popped_x: int = 0
         self.is_hovered: bool = False
+        self._internal_peek: bool = False
         self._last_hover_quote_ts: float = -100.0
 
         self.anim = QPropertyAnimation(host_window, b"pos", self)
@@ -461,14 +466,22 @@ class EdgePeekController(QObject):
     def is_peeking(self) -> bool:
         return self.peek_side in ("left", "right")
 
+    @property
+    def uses_internal_peek(self) -> bool:
+        return self._internal_peek
+
     def stop(self) -> None:
         if self.anim.state() == QPropertyAnimation.Running:
             self.anim.stop()
 
     def clear_peek_state(self) -> None:
         self.stop()
+        was_hovered = self.is_hovered
         self.peek_side = None
         self.is_hovered = False
+        self._internal_peek = False
+        if was_hovered:
+            self.hover_changed.emit(False, False)
 
     def snap_window(
         self,
@@ -476,6 +489,8 @@ class EdgePeekController(QObject):
         can_peek: bool,
         screen_rect: QRect | None = None,
         pos_override: QPoint | None = None,
+        internal_peek: bool = False,
+        edge_padding: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
     ) -> str | None:
         """根据当前窗口位置判定左/右边缘吸附或桌面中央常规状态，移动窗口并返回 peek_side ('left'|'right'|None)。"""
         self.stop()
@@ -489,38 +504,53 @@ class EdgePeekController(QObject):
         top_edge = screen.top()
         bottom_edge = screen.top() + screen.height()
 
-        margin_y = 4
-        clamped_y = max(top_edge + margin_y, min(cur_pos.y(), bottom_edge - win_h - margin_y))
+        pad_l = int(round(win_w * max(0.0, float(edge_padding[0]))))
+        pad_t = int(round(win_h * max(0.0, float(edge_padding[1]))))
+        pad_r = int(round(win_w * max(0.0, float(edge_padding[2]))))
+        pad_b = int(round(win_h * max(0.0, float(edge_padding[3]))))
+
+        min_y = top_edge - pad_t if pad_t > 0 else top_edge + 4
+        max_y = bottom_edge - win_h + pad_b if pad_b > 0 else bottom_edge - win_h - 4
+        clamped_y = max(min_y, min(cur_pos.y(), max_y))
 
         if can_peek:
-            dist_left = cur_pos.x() - left_edge
-            dist_right = right_edge - (cur_pos.x() + win_w)
-            hide_px = max(10, round(win_w * self.HIDE_WIDTH_RATIO))
+            # 按可见人物边缘计算距离屏幕左右边的距离（探头态下已对齐 0px，调用方可传 pad_l/pad_r=0）
+            dist_left = (cur_pos.x() + pad_l) - left_edge
+            dist_right = right_edge - (cur_pos.x() + win_w - pad_r)
+            hide_px = 0 if internal_peek else max(10, round(win_w * self.HIDE_WIDTH_RATIO))
+            peek_y = max(top_edge + 4, min(cur_pos.y(), bottom_edge - win_h - 4))
 
             if dist_left <= self.SNAP_THRESHOLD_PX:
                 self.peek_side = "left"
+                self._internal_peek = bool(internal_peek)
                 self.tucked_x = left_edge - hide_px
                 self.popped_x = left_edge
                 self.is_hovered = False
-                self.host_window.move(QPoint(self.tucked_x, clamped_y))
+                self.host_window.move(QPoint(self.tucked_x, peek_y))
+                self.hover_changed.emit(False, False)
                 return "left"
 
             if dist_right <= self.SNAP_THRESHOLD_PX:
                 self.peek_side = "right"
+                self._internal_peek = bool(internal_peek)
                 self.tucked_x = right_edge - win_w + hide_px
                 self.popped_x = right_edge - win_w
                 self.is_hovered = False
-                self.host_window.move(QPoint(self.tucked_x, clamped_y))
+                self.host_window.move(QPoint(self.tucked_x, peek_y))
+                self.hover_changed.emit(False, False)
                 return "right"
 
-        # 非边缘探头态：保持完整位于屏幕内
+        # 非边缘探头态：允许按透明画布留白贴紧四边，保证可见人物完整位于屏幕内
         self.peek_side = None
+        self._internal_peek = False
         self.is_hovered = False
-        margin_x = 4
-        clamped_x = max(left_edge + margin_x, min(cur_pos.x(), right_edge - win_w - margin_x))
+        min_x = left_edge - pad_l if pad_l > 0 else left_edge + 4
+        max_x = right_edge - win_w + pad_r if pad_r > 0 else right_edge - win_w - 4
+        clamped_x = max(min_x, min(cur_pos.x(), max_x))
         self.tucked_x = clamped_x
         self.popped_x = clamped_x
         self.host_window.move(QPoint(clamped_x, clamped_y))
+        self.hover_changed.emit(False, False)
         return None
 
     def set_hovered(self, hovered: bool, *, animate: bool = True) -> bool:
@@ -529,10 +559,17 @@ class EdgePeekController(QObject):
             self.is_hovered = False
             return False
 
-        target_x = self.popped_x if hovered else self.tucked_x
-        target_pos = QPoint(target_x, self.host_window.y())
         was_hovered = self.is_hovered
         self.is_hovered = hovered
+        self.hover_changed.emit(hovered, animate)
+
+        if self._internal_peek:
+            # 内部双层探头模式：窗口始终紧贴屏幕边界，由渲染层驱动身体滑出而小手固定在边框
+            self.host_window.move(QPoint(self.popped_x, self.host_window.y()))
+            return hovered and not was_hovered
+
+        target_x = self.popped_x if hovered else self.tucked_x
+        target_pos = QPoint(target_x, self.host_window.y())
 
         self.stop()
         if animate and self.host_window.isVisible():

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from PySide6.QtCore import QEasingCurve, QPoint, QRect
+from PySide6.QtCore import QEasingCurve, QPoint, QRect, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QMenu, QWidget
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,11 +16,12 @@ if _SRC_DIR not in sys.path:
 
 from core.data_manager import DataManager
 from core.events import AppEventBus
-from pet.effects import HeadpatGestureDetector
+from pet.effects import HeadpatGestureDetector, PetParticleSystem
 from pet.manager import PetManager
 from pet.models import ACHIEVEMENTS, compute_level_info, discover_pet_packages, get_time_greeting
 from pet.renderers import (
     JiabeiBadgeRenderer,
+    LiveWebPRenderer,
     MoeManifestRenderer,
     SpritesheetPetRenderer,
     create_renderer_for_package,
@@ -78,92 +79,45 @@ class TestPetEngine(unittest.TestCase):
         self.app.processEvents()
         self._tmp_dir.cleanup()
 
-    # ==================== 1. 包发现、三渲染器、微动效、交叉淡入淡出与离屏渲染 ====================
+    # ==================== 1. 包发现（仅保留当前版与加贝）、双渲染器与离屏渲染 ====================
     def test_01_package_discovery_and_three_renderers_offscreen_grab(self):
         packages = discover_pet_packages()
-        self.assertIn("lu-siyu-moe", packages)
-        self.assertIn("codex_pet", packages)
-        self.assertIn("jiabei", packages)
+        self.assertEqual(set(packages.keys()), {"lu-siyu-live", "jiabei"})
 
-        # 未保存旧配置时，默认优先选用 lu-siyu-moe
-        self.assertEqual(self.pet_manager.get_avatar_mode(), "lu-siyu-moe")
+        # 未保存旧配置时，默认优先选用 lu-siyu-live
+        self.assertEqual(self.pet_manager.get_avatar_mode(), "lu-siyu-live")
 
-        # 1) MoeManifestRenderer 加载、微动效、150ms 交叉淡入淡出与粒子层
-        moe_renderer = create_renderer_for_package(packages["lu-siyu-moe"])
-        self.assertIsInstance(moe_renderer, MoeManifestRenderer)
-        self.assertTrue(moe_renderer.is_valid)
-        self.assertTrue(moe_renderer.supports_edge_peek())
+        # 1) LiveWebPRenderer (透明动态 WebP + 双层固定小手探头 + 拖拽悬空)
+        live_renderer = create_renderer_for_package(packages["lu-siyu-live"])
+        self.assertIsInstance(live_renderer, LiveWebPRenderer)
+        self.assertTrue(live_renderer.is_valid)
+        self.assertTrue(live_renderer.supports_edge_peek())
+        self.assertTrue(live_renderer.uses_internal_peek())
+        live_renderer.start_default()
+        self.assertEqual(live_renderer.state, "idle")
+        live_renderer.on_drag_delta(10)
+        self.assertEqual(live_renderer.state, "drag_up")
+        self.assertEqual(live_renderer._movie.speed(), 200)
+        live_renderer.on_drag_end()
+        self.assertEqual(live_renderer.state, "drag_down")
 
-        moe_renderer.start_default()
-        self.assertEqual(moe_renderer.state, "idle")
-        self.assertTrue(moe_renderer._anim_timer.isActive())
-
-        # 验证呼吸与微浮动相位推进
-        phase_before = moe_renderer.phase
-        moe_renderer.step_animation(0.05)
-        self.assertGreater(moe_renderer.phase, phase_before)
-        _dx, dy, _sx, sy, _ang = moe_renderer._compute_pose_transform("idle", 1.2)
-        self.assertGreaterEqual(sy, 1.0)
-        self.assertLessEqual(sy, 1.019)
-        self.assertLessEqual(abs(dy), 1.51)
-
-        # 验证姿态切换 150ms 交叉淡入淡出与粒子爆发
-        quote = moe_renderer.set_state("petting", force=True, loop=False, return_to_idle=True)
-        self.assertTrue(bool(quote))
-        self.assertTrue(moe_renderer.is_crossfading)
-        self.assertEqual(moe_renderer.fade_progress, 0.0)
-        self.assertEqual(moe_renderer.particles.active_kind, "heart")
-        self.assertTrue(moe_renderer.particles.has_particles())
-
-        moe_renderer.step_animation(0.075)
-        self.assertTrue(moe_renderer.is_crossfading)
-        self.assertGreater(moe_renderer.fade_progress, 0.3)
-        self.assertLess(moe_renderer.fade_progress, 0.9)
-
-        # 在交叉淡入淡出中途测试离屏渲染无异常（主窗口最小化到托盘时常驻窗显示）
-        self.host_window.hide()
+        # 离屏渲染无异常（主窗口最小化到托盘时常驻窗显示）
         self.host_window.hide()
         self.pet_manager.set_companion_enabled(True)
         comp = self.pet_manager.companion_window
         self.assertIsNotNone(comp)
         comp.trigger_state("happy", loops=1)
-        comp.renderer.step_animation(0.06)
-        grabbed_moe = comp.grab()
-        self.assertFalse(grabbed_moe.isNull())
-        self.assertGreater(grabbed_moe.width(), 50)
-
-        moe_renderer.step_animation(0.10)
-        self.assertFalse(moe_renderer.is_crossfading)
-        self.assertEqual(moe_renderer.fade_progress, 1.0)
-
-        # 验证 happy / eating / sleeping 四类粒子模式均可生成
-        for st, expected_kind in [("happy", "star"), ("eating", "note"), ("sleeping", "zzz")]:
-            moe_renderer.set_state(st, force=True)
-            self.assertEqual(moe_renderer.particles.active_kind, expected_kind)
-            self.assertTrue(moe_renderer.particles.has_particles())
+        grabbed_live = comp.grab()
+        self.assertFalse(grabbed_live.isNull())
+        self.assertGreater(grabbed_live.width(), 80)
 
         # stop() 后零定时器开销
-        moe_renderer.stop()
-        self.assertFalse(moe_renderer._anim_timer.isActive())
-        self.assertFalse(moe_renderer.particles.has_particles())
+        live_renderer.stop()
+        self.assertFalse(live_renderer._idle_random_timer.isActive())
+        self.assertFalse(live_renderer._particle_timer.isActive())
+        self.assertFalse(live_renderer.particles.has_particles())
 
-        # 2) SpritesheetPetRenderer (8x9 经典精灵图)
-        sprite_renderer = create_renderer_for_package(packages["codex_pet"])
-        self.assertIsInstance(sprite_renderer, SpritesheetPetRenderer)
-        self.assertTrue(sprite_renderer.is_valid)
-        sprite_renderer.start_default()
-        sprite_renderer.on_drag_delta(8)
-        self.assertEqual(sprite_renderer.state, "running-right")
-        sprite_renderer.on_drag_delta(-8)
-        self.assertEqual(sprite_renderer.state, "running-left")
-        sprite_renderer._advance_frame()
-        sprite_renderer.on_drag_end()
-        self.pet_manager.set_avatar_mode("codex_pet")
-        grabbed_sprite = comp.grab()
-        self.assertFalse(grabbed_sprite.isNull())
-        sprite_renderer.stop()
-
-        # 3) JiabeiBadgeRenderer (加贝文字徽章)
+        # 2) JiabeiBadgeRenderer (加贝文字徽章)
         badge_renderer = create_renderer_for_package(packages["jiabei"])
         self.assertIsInstance(badge_renderer, JiabeiBadgeRenderer)
         btn = self.pet_manager.ensure_collapse_button()
@@ -172,6 +126,13 @@ class TestPetEngine(unittest.TestCase):
         btn.show()
         grabbed_badge = btn.grab()
         self.assertFalse(grabbed_badge.isNull())
+
+        # 3) 设置面板仅展示当前版本与加贝两个选项
+        host_dlg = QDialog()
+        panel = self.pet_manager.create_settings_panel(host_dlg)
+        self.assertEqual(list(panel._avatar_buttons.keys()), ["lu-siyu-live", "jiabei"])
+        host_dlg.close()
+        host_dlg.deleteLater()
 
     # ==================== 2. 双宿主协同（点开备忘录时隐藏虚拟形象，折叠/最小化时显示） ====================
     def test_02_dual_host_coordination_no_duplicate_clones(self):
@@ -217,69 +178,60 @@ class TestPetEngine(unittest.TestCase):
     # ==================== 3. 屏幕边缘吸附探头校准与悬停平滑弹出 ====================
     def test_03_edge_peek_snap_calibration_and_hover_popout(self):
         self.host_window.hide()
-        self.pet_manager.set_avatar_mode("lu-siyu-moe")
+        self.pet_manager.set_avatar_mode("lu-siyu-live")
         self.pet_manager.set_edge_peek_enabled(True)
-        self.host_window.hide()
         self.pet_manager.set_companion_enabled(True)
         comp = self.pet_manager.companion_window
         self.assertIsNotNone(comp)
 
         fake_screen = QRect(0, 0, 1920, 1040)
         win_w = comp.width()
-        expected_hide = max(10, round(win_w * comp.edge_controller.HIDE_WIDTH_RATIO))
+        pad_l = round(win_w * comp.renderer.get_edge_padding_ratios()[0])
+        pad_r = round(win_w * comp.renderer.get_edge_padding_ratios()[2])
 
-        # 1) 拖到左边缘 (<= 28px)：自动吸附左边缘并切 peek，向左微藏 ~22%
-        comp.move(QPoint(16, 320))
+        # 1) 拖到左边缘（可见角色距离左边缘 <= 28px）：自动吸附左边缘并切 peek
+        comp.move(QPoint(-pad_l + 10, 320))
         side_left = comp.apply_edge_snap(screen_rect=fake_screen)
         self.assertEqual(side_left, "left")
         self.assertEqual(comp.renderer.state, "peek")
-        self.assertEqual(comp.x(), -expected_hide)
+        self.assertEqual(comp.x(), 0)
         self.assertEqual(comp.edge_controller.popped_x, 0)
 
-        # 悬停探出 (200ms OutCubic -> popped_x = 0)
-        newly_popped = comp.edge_controller.set_hovered(True, animate=True)
+        # 悬停探出 & 移出缩回
+        newly_popped = comp.edge_controller.set_hovered(True, animate=False)
         self.assertTrue(newly_popped)
-        self.assertEqual(comp.edge_controller.anim.duration(), 200)
-        self.assertEqual(comp.edge_controller.anim.easingCurve().type(), QEasingCurve.OutCubic)
-        self.assertEqual(comp.edge_controller.anim.endValue().x(), 0)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 1.0, places=3)
 
-        # 移出缩回 (-> tucked_x = -expected_hide)
-        comp.edge_controller.set_hovered(False, animate=True)
-        self.assertEqual(comp.edge_controller.anim.endValue().x(), -expected_hide)
+        comp.edge_controller.set_hovered(False, animate=False)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 0.0, places=3)
 
-        # 2) 拖到右边缘 (<= 28px)：自动吸附右边缘并切 peek_right，向右微藏 ~22%
-        comp.move(QPoint(1920 - win_w - 20, 360))
+        # 2) 拖到右边缘（可见角色距离右边缘 <= 28px）：自动吸附右边缘并切 peek_right
+        comp.move(QPoint(1920 - win_w + pad_r - 12, 360))
         side_right = comp.apply_edge_snap(screen_rect=fake_screen)
         self.assertEqual(side_right, "right")
         self.assertEqual(comp.renderer.state, "peek_right")
-        self.assertEqual(comp.x(), 1920 - win_w + expected_hide)
+        self.assertEqual(comp.x(), 1920 - win_w)
         self.assertEqual(comp.edge_controller.popped_x, 1920 - win_w)
 
-        # 3) 拖回桌面中央：自动恢复全身 idle（开启专注模式时恢复 working）
+        # 3) 拖回桌面中央：自动恢复全身 idle（开启番茄专注时恢复 working）
         comp.move(QPoint(760, 400))
         side_center = comp.apply_edge_snap(screen_rect=fake_screen)
         self.assertIsNone(side_center)
         self.assertEqual(comp.renderer.state, "idle")
 
-        self.pet_manager.set_focus_mode(True)
-        comp.move(QPoint(780, 400))
-        comp.apply_edge_snap(screen_rect=fake_screen)
-        self.assertEqual(comp.renderer.state, "working")
-        self.pet_manager.set_focus_mode(False)
-
         # 4) 折叠态 CollapsePetButton 同样支持边缘探头吸附
         btn = self.pet_manager.ensure_collapse_button()
         size = btn.apply_avatar_mode()
         self.host_window.resize(size)
-        self.host_window.move(QPoint(10, 300))
+        self.host_window.move(QPoint(-pad_l + 8, 300))
         self.assertEqual(btn.apply_edge_snap(screen_rect=fake_screen), "left")
         self.assertEqual(btn.renderer.state, "peek")
 
-        # 5) 关闭「开启屏幕边缘自动探头」时，不再藏入屏幕边缘，保持全身常规姿态
+        # 5) 关闭「开启屏幕边缘自动探头」时，不再藏入屏幕边缘，保持全身常规姿态，且允许贴齐可见边缘
         self.pet_manager.set_edge_peek_enabled(False)
         self.assertIsNone(btn.apply_edge_snap(screen_rect=fake_screen))
         self.assertEqual(btn.renderer.state, "idle")
-        self.assertGreaterEqual(self.host_window.x(), 4)
+        self.assertGreaterEqual(self.host_window.x(), -pad_l)
         self.pet_manager.set_edge_peek_enabled(True)
 
     # ==================== 4. 摸头手势、投喂、等级晋升、成就去重、番茄钟与自动打瞌睡 ====================
@@ -350,13 +302,16 @@ class TestPetEngine(unittest.TestCase):
         affection_before_pomo = self.pet_manager.get_stats().affection
         self.pet_manager.start_pomodoro(duration_seconds=2)
         self.assertTrue(self.pet_manager.is_pomodoro_active())
-        self.assertEqual(comp.renderer.state, "working")
+        self.assertEqual(comp.renderer.state, "working_enter")
+        # 模拟开电脑播完自动进入敲键盘循环
+        comp.renderer._on_playback_ended(comp.renderer._playback_gen, "working_enter")
+        self.assertEqual(comp.renderer.state, "working_loop")
 
         menu = self.pet_manager.build_context_menu(comp, is_companion=True)
         action_texts = [a.text() for a in menu.actions() if not a.isSeparator()]
         self.assertTrue(any("取消番茄专注" in t for t in action_texts))
 
-        # 推进倒计时完成
+        # 推进倒计时完成：先播完收电脑 (working_exit)，再自动衔接 happy
         self.pet_manager._on_pomodoro_tick()
         self.assertTrue(self.pet_manager.is_pomodoro_active())
         self.pet_manager._on_pomodoro_tick()
@@ -364,10 +319,12 @@ class TestPetEngine(unittest.TestCase):
         self.assertEqual(self.pet_manager.get_stats().focus_sessions, 1)
         self.assertEqual(self.pet_manager.get_stats().affection, affection_before_pomo + 10)
         self.assertIn("focus_1", self.pet_manager.get_stats().unlocked_achievements)
+        self.assertEqual(comp.renderer.state, "working_exit")
+        comp.renderer._on_playback_ended(comp.renderer._playback_gen, "working_exit")
         self.assertEqual(comp.renderer.state, "happy")
         self.assertTrue(comp.bubble.isVisible())
 
-        # 5) 时间段问候与闲置自动打瞌睡 / 点击唤醒
+        # 5) 时间段问候与闲置自动打瞌睡（白天 10 分钟 / 深夜 5 分钟，仅播一次）
         self.pet_manager.set_bubble_enabled(True)
         self.assertEqual(get_time_greeting(datetime(2026, 5, 1, 8, 0))[0], "morning")
         self.assertEqual(get_time_greeting(datetime(2026, 5, 1, 12, 30))[0], "noon")
@@ -375,14 +332,16 @@ class TestPetEngine(unittest.TestCase):
         self.assertEqual(get_time_greeting(datetime(2026, 5, 1, 20, 0))[0], "evening")
         self.assertEqual(get_time_greeting(datetime(2026, 5, 1, 1, 0))[0], "late_night")
 
-        # 白天 120s 不睡，满 300s 入睡；深夜满 90s 入睡
-        self.assertFalse(self.pet_manager.check_idle_sleep(now_dt=datetime(2026, 5, 1, 14, 0), idle_seconds=120))
-        self.assertTrue(self.pet_manager.check_idle_sleep(now_dt=datetime(2026, 5, 1, 2, 0), idle_seconds=95))
+        # 白天 500s 不睡，满 600s 入睡；深夜 240s 不睡，满 300s 入睡
+        self.assertFalse(self.pet_manager.check_idle_sleep(now_dt=datetime(2026, 5, 1, 14, 0), idle_seconds=500))
+        self.assertFalse(self.pet_manager.check_idle_sleep(now_dt=datetime(2026, 5, 1, 2, 0), idle_seconds=240))
+        self.assertTrue(self.pet_manager.check_idle_sleep(now_dt=datetime(2026, 5, 1, 2, 0), idle_seconds=305))
         self.assertTrue(self.pet_manager.is_auto_sleeping)
         self.assertEqual(comp.renderer.state, "sleeping")
+        self.assertFalse(comp.renderer._loop)
 
-        # 单击温柔唤醒
-        self.pet_manager.handle_click_interaction(host=comp)
+        # 播完一次自动醒来回 idle
+        comp.renderer._on_playback_ended(comp.renderer._playback_gen, "sleeping")
         self.assertFalse(self.pet_manager.is_auto_sleeping)
         self.assertEqual(comp.renderer.state, "idle")
 
@@ -394,9 +353,9 @@ class TestPetEngine(unittest.TestCase):
         comp = self.pet_manager.companion_window
         base_aff = self.pet_manager.get_stats().affection
 
-        # 1) task_created -> working + 好感度 +1
+        # 1) task_created -> 好感度 +1，不触发专注敲电脑
         self.events.task_created.emit({"id": "t-1", "content": "准备比赛路演材料"})
-        self.assertEqual(comp.renderer.state, "working")
+        self.assertEqual(comp.renderer.state, "idle")
         self.assertEqual(self.pet_manager.get_stats().affection, base_aff + 1)
 
         # 2) task_completed -> happy + 好感度 +5 + 解锁 task_1
@@ -442,11 +401,12 @@ class TestPetEngine(unittest.TestCase):
         tray_menu.deleteLater()
         menu.deleteLater()
 
-    # ==================== 6. 旧版配置兼容、菜单完整性与循环引用 GC 安全回归 ====================
+    # ==================== 6. 旧版失效配置自动回退、菜单完整性与循环引用 GC 安全回归 ====================
     def test_06_legacy_avatar_compatibility_and_gc_safety(self):
-        # 已保存旧配置时严格尊重原设置
-        self.data_manager.set_setting("collapse_avatar", "codex_pet")
-        self.assertEqual(self.pet_manager.get_avatar_mode(), "codex_pet")
+        # 已移除的旧版形象配置自动回退至当前版本 lu-siyu-live；jiabei 严格保留
+        for removed_id in ("codex_pet", "lu-siyu-moe"):
+            self.data_manager.set_setting("collapse_avatar", removed_id)
+            self.assertEqual(self.pet_manager.get_avatar_mode(), "lu-siyu-live")
         self.data_manager.set_setting("collapse_avatar", "jiabei")
         self.assertEqual(self.pet_manager.get_avatar_mode(), "jiabei")
 
@@ -455,8 +415,8 @@ class TestPetEngine(unittest.TestCase):
         collapse_menu = self.pet_manager.build_context_menu(btn, is_companion=False)
         collapse_texts = [a.text() for a in collapse_menu.actions() if not a.isSeparator()]
         self.assertTrue(any("摸摸头" in t for t in collapse_texts))
-        self.assertTrue(any("投喂栗子蛋糕" in t for t in collapse_texts))
-        self.assertTrue(any("专注陪伴模式" in t for t in collapse_texts))
+        self.assertTrue(any(t == "投喂蛋糕" for t in collapse_texts))
+        self.assertFalse(any("专注陪伴模式" in t for t in collapse_texts))
         self.assertTrue(any("思妤陪伴手账" in t for t in collapse_texts))
         self.assertFalse(any("隐藏常驻桌宠" in t for t in collapse_texts))
 
@@ -484,6 +444,198 @@ class TestPetEngine(unittest.TestCase):
         comp_menu.deleteLater()
         self.pet_manager.shutdown()
         self.pet_manager.shutdown()  # 验证 shutdown 幂等安全
+
+    def test_07_peeking_blocks_sleep_for_both_hosts_and_wakes_on_snap(self):
+        self.pet_manager.set_avatar_mode("lu-siyu-live")
+        self.host_window.hide()
+        self.pet_manager.set_companion_enabled(True)
+        companion = self.pet_manager.companion_window
+        screen = QRect(0, 0, 1920, 1040)
+        daytime = datetime(2026, 5, 1, 14, 0)
+        nighttime = datetime(2026, 5, 1, 2, 0)
+
+        collapse = self.pet_manager.ensure_collapse_button()
+        self.host_window.resize(collapse.apply_avatar_mode())
+        for host, window in ((companion, companion), (collapse, self.host_window)):
+            if host is collapse:
+                self.host_window.toggle_collapse()
+                self.host_window.show()
+                collapse.show()
+            for side, state in (("left", "peek"), ("right", "peek_right")):
+                with self.subTest(host=type(host).__name__, side=side):
+                    window.move(760, 320)
+                    host.apply_edge_snap(screen_rect=screen)
+                    self.assertTrue(self.pet_manager.check_idle_sleep(now_dt=daytime, idle_seconds=600))
+                    self.assertEqual(host.renderer.state, "sleeping")
+
+                    pad_l = round(window.width() * host.renderer.get_edge_padding_ratios()[0])
+                    pad_r = round(window.width() * host.renderer.get_edge_padding_ratios()[2])
+                    x = -pad_l + 8 if side == "left" else screen.width() - window.width() + pad_r - 8
+                    window.move(x, 320)
+                    self.assertEqual(host.apply_edge_snap(screen_rect=screen), side)
+                    self.assertFalse(self.pet_manager.is_auto_sleeping)
+                    self.assertEqual(host.renderer.state, state)
+                    self.assertFalse(any(p.kind == "zzz" for p in host.renderer.particles.particles))
+
+                    for now_dt in (daytime, nighttime):
+                        self.assertFalse(self.pet_manager.check_idle_sleep(now_dt=now_dt, idle_seconds=3600))
+                    self.pet_manager.handle_headpat(host=host)
+                    self.assertEqual(host.renderer.state, "petting")
+                    self.assertFalse(self.pet_manager.check_idle_sleep(now_dt=nighttime, idle_seconds=3600))
+                    self.assertFalse(self.pet_manager.is_auto_sleeping)
+
+    def test_08_sleep_particles_have_quiet_gaps_and_do_not_stack(self):
+        particles = PetParticleSystem()
+        particles.set_state_mode("sleeping")
+        first = particles.particles[0]
+        for _ in range(26):
+            particles.step(0.1)
+        self.assertFalse(particles.has_particles())
+        for _ in range(5):
+            particles.step(0.1)
+        self.assertEqual(len(particles.particles), 1)
+        self.assertIsNot(particles.particles[0], first)
+
+        particles.burst("zzz", count=5)
+        self.assertEqual(len(particles.particles), 1)
+        for _ in range(90):
+            particles.step(0.1)
+            self.assertLessEqual(len(particles.particles), 1)
+
+    def test_09_pomodoro_popup_appears_with_memo_and_pet_hidden_and_muted(self):
+        self.host_window.hide()
+        self.pet_manager.set_companion_enabled(False)
+        self.pet_manager.set_bubble_enabled(False)
+        before = self.pet_manager.get_stats().focus_sessions
+
+        self.pet_manager.start_pomodoro(duration_seconds=2)
+        self.pet_manager._on_pomodoro_tick()
+        self.assertIsNone(self.pet_manager._pomodoro_dialog)
+        self.pet_manager._on_pomodoro_tick()
+        self.app.processEvents()
+
+        popup = self.pet_manager._pomodoro_dialog
+        self.assertIsNotNone(popup)
+        self.assertTrue(popup.isVisible())
+        self.assertIsNone(popup.parentWidget())
+        self.assertTrue(popup.windowFlags() & Qt.WindowStaysOnTopHint)
+        self.assertEqual(popup.windowModality(), Qt.NonModal)
+        self.assertIn("25 分钟", popup.message_label.text())
+        self.assertFalse(self.host_window.isVisible())
+        self.assertEqual(self.pet_manager.get_stats().focus_sessions, before + 1)
+
+        # 迟到的定时器回调不会重复弹窗或重复发放奖励。
+        self.pet_manager._on_pomodoro_tick()
+        self.pet_manager._complete_pomodoro()
+        self.assertIs(self.pet_manager._pomodoro_dialog, popup)
+        self.assertEqual(self.pet_manager.get_stats().focus_sessions, before + 1)
+        popup.confirm_button.click()
+        self.assertFalse(popup.isVisible())
+
+        # 再次完成时复用同一个窗口，退出时正常释放。
+        self.pet_manager.start_pomodoro(duration_seconds=1)
+        self.pet_manager._on_pomodoro_tick()
+        self.assertIs(self.pet_manager._pomodoro_dialog, popup)
+        self.assertTrue(popup.isVisible())
+        self.pet_manager.shutdown()
+        self.assertFalse(popup.isVisible())
+        self.assertIsNone(self.pet_manager._pomodoro_dialog)
+
+    def test_10_cancelled_pomodoro_does_not_show_completion_popup(self):
+        before = self.pet_manager.get_stats().focus_sessions
+        self.pet_manager.start_pomodoro()
+        self.assertEqual(self.pet_manager.get_pomodoro_remaining_seconds(), 25 * 60)
+        self.pet_manager.cancel_pomodoro()
+        self.pet_manager._on_pomodoro_tick()
+        self.pet_manager._complete_pomodoro()
+        self.assertIsNone(self.pet_manager._pomodoro_dialog)
+        self.assertEqual(self.pet_manager.get_stats().focus_sessions, before)
+
+    def test_11_live_webp_two_layer_fixed_hands_internal_edge_peek(self):
+        self.host_window.hide()
+        self.pet_manager.set_avatar_mode("lu-siyu-live")
+        self.pet_manager.set_edge_peek_enabled(True)
+        self.pet_manager.set_companion_enabled(True)
+        comp = self.pet_manager.companion_window
+        self.assertIsNotNone(comp)
+        self.assertIsInstance(comp.renderer, LiveWebPRenderer)
+        self.assertTrue(comp.renderer.uses_internal_peek())
+
+        fake_screen = QRect(0, 0, 1920, 1040)
+        win_w = comp.width()
+        pad_l = round(win_w * comp.renderer.get_edge_padding_ratios()[0])
+        pad_r = round(win_w * comp.renderer.get_edge_padding_ratios()[2])
+
+        # 左边缘吸附：窗口本身死死贴在 x=0（小手钉在屏幕边），身体藏得更深 (peek_reveal == 0.0)
+        comp.move(QPoint(-pad_l + 8, 320))
+        self.assertEqual(comp.apply_edge_snap(screen_rect=fake_screen), "left")
+        self.assertEqual(comp.renderer.state, "peek")
+        self.assertTrue(comp.edge_controller.uses_internal_peek)
+        self.assertEqual(comp.x(), 0)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 0.0, places=3)
+        self.assertFalse(comp.grab().isNull())
+
+        # 鼠标悬停：窗口仍保持 x=0，仅内部身体层探出 (peek_reveal -> 1.0)，且贴边 x=0 列存在不透明像素（零缝隙）
+        comp.edge_controller.set_hovered(True, animate=False)
+        self.assertEqual(comp.x(), 0)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 1.0, places=3)
+        img_left = comp.grab().toImage()
+        self.assertGreater(sum(1 for y in range(img_left.height()) if img_left.pixelColor(0, y).alpha() > 200), 40)
+
+        # 鼠标移开：身体层缩回 (peek_reveal -> 0.0)，小手不动且贴边零缝隙
+        comp.edge_controller.set_hovered(False, animate=False)
+        self.assertEqual(comp.x(), 0)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 0.0, places=3)
+        img_left_tucked = comp.grab().toImage()
+        self.assertGreater(sum(1 for y in range(img_left_tucked.height()) if img_left_tucked.pixelColor(0, y).alpha() > 200), 40)
+
+        # 右边缘吸附：窗口贴紧右边缘 right_edge - win_w，切 peek_right，且右边界列零缝隙
+        comp.move(QPoint(1920 - win_w + pad_r - 10, 340))
+        self.assertEqual(comp.apply_edge_snap(screen_rect=fake_screen), "right")
+        self.assertEqual(comp.renderer.state, "peek_right")
+        self.assertEqual(comp.x(), 1920 - win_w)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 0.0, places=3)
+        comp.edge_controller.set_hovered(True, animate=False)
+        self.assertAlmostEqual(comp.renderer.peek_reveal, 1.0, places=3)
+        img_right = comp.grab().toImage()
+        self.assertGreater(sum(1 for y in range(img_right.height()) if img_right.pixelColor(img_right.width() - 1, y).alpha() > 200), 40)
+
+        # 拖回桌面中央：恢复 idle
+        comp.move(QPoint(760, 400))
+        self.assertIsNone(comp.apply_edge_snap(screen_rect=fake_screen))
+        self.assertEqual(comp.renderer.state, "idle")
+
+    def test_12_deferred_task_happy_pomodoro_cancel_and_flush_drag_clamp(self):
+        # 1) 展开备忘录勾选完成任务时桌宠隐藏，最小化显身时立即补播开心跃动
+        self.pet_manager.set_companion_enabled(True)
+        self.assertTrue(self.host_window.isVisible())
+        self.events.task_completed.emit({"id": "t-defer", "content": "展开态勾选任务"})
+        self.assertEqual(self.pet_manager._pending_task_happy_count, 1)
+
+        self.host_window.hide()
+        self.pet_manager.on_memo_visibility_changed()
+        self.assertTrue(self.pet_manager.consume_pending_celebration())
+        comp = self.pet_manager.companion_window
+        self.assertEqual(comp.renderer.state, "happy")
+        self.assertEqual(self.pet_manager._pending_task_happy_count, 0)
+
+        # 2) 番茄钟提前终止：正常播完收电脑 (working_exit) 后回 idle（不接 happy）
+        self.pet_manager.start_pomodoro(duration_seconds=60)
+        comp.renderer._on_playback_ended(comp.renderer._playback_gen, "working_enter")
+        self.assertEqual(comp.renderer.state, "working_loop")
+        self.pet_manager.cancel_pomodoro()
+        self.assertEqual(comp.renderer.state, "working_exit")
+        comp.renderer._on_playback_ended(comp.renderer._playback_gen, "working_exit")
+        self.assertEqual(comp.renderer.state, "idle")
+
+        # 3) 拖拽贴边夹紧：允许按透明留白紧贴四边（负 x/y），避免可见角色离屏边太远
+        fake_screen = QRect(0, 0, 1920, 1040)
+        clamped_tl = comp._clamp_drag_position(QPoint(-200, -200), fake_screen)
+        self.assertLess(clamped_tl.x(), 0)
+        self.assertLess(clamped_tl.y(), 0)
+        clamped_br = comp._clamp_drag_position(QPoint(2500, 1500), fake_screen)
+        self.assertGreater(clamped_br.x(), 1920 - comp.width())
+        self.assertGreater(clamped_br.y(), 1040 - comp.height())
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ import os
 import random
 import time
 
-from PySide6.QtCore import QObject, QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QMovie, QPainter, QPixmap
 
 from pet.effects import PetParticleSystem
 from pet.models import PetPackageInfo
@@ -15,6 +15,7 @@ class BasePetRenderer(QObject):
     """桌宠渲染器抽象基类。"""
 
     frame_updated = Signal()
+    playback_finished = Signal(str)
 
     def __init__(self, package: PetPackageInfo, parent=None):
         super().__init__(parent)
@@ -35,6 +36,20 @@ class BasePetRenderer(QObject):
 
     def supports_edge_peek(self) -> bool:
         return False
+
+    def uses_internal_peek(self) -> bool:
+        return False
+
+    def set_peek_hovered(self, hovered: bool, *, animate: bool = True) -> None:
+        pass
+
+    def get_drag_neck_ratio(self) -> tuple[float, float]:
+        """返回拖拽时角色脖子（拎起点）在窗口内的归一化坐标 (nx, ny)。"""
+        return (0.5, 0.5)
+
+    def get_edge_padding_ratios(self) -> tuple[float, float, float, float]:
+        """返回透明画布四边留白比例 (left, top, right, bottom)，用于拖拽贴边允许越界。"""
+        return (0.0, 0.0, 0.0, 0.0)
 
     def target_size(self, scale_percent: int) -> QSize:
         return QSize(36, 60)
@@ -60,6 +75,13 @@ class BasePetRenderer(QObject):
         """切换姿态，可选返回一条关联气泡台词。"""
         return None
 
+    def finish_working(self, *, then_happy: bool = False) -> None:
+        """结束专注敲电脑：默认直接切开心或回到静息姿态。"""
+        if then_happy:
+            self.set_state("happy", force=True, loop=False, return_to_idle=True, loops=1)
+        else:
+            self.set_state(self._default_state, force=True, loop=True, return_to_idle=False)
+
     def trigger_random_interaction(self) -> str | None:
         """右键或点击互动触发动作，可选返回一条台词。"""
         return None
@@ -67,7 +89,7 @@ class BasePetRenderer(QObject):
     def on_drag_delta(self, dx: int) -> None:
         pass
 
-    def on_drag_end(self) -> None:
+    def on_drag_end(self, *, snapped_to_edge: bool = False) -> None:
         pass
 
     def paint(self, painter: QPainter, rect, dpr: float = 1.0, scale_percent: int = 100) -> None:
@@ -672,8 +694,540 @@ class MoeManifestRenderer(BasePetRenderer):
         self.particles.paint(painter, rect, scale_percent=scale_percent)
 
 
+class LiveWebPRenderer(BasePetRenderer):
+    """V1 灵动桌宠渲染器：原生 QMovie 透明动态 WebP 播放 + 随机动作池 + 拎起拖拽 + 双层固定小手边缘探头。"""
+
+    BASE_WIDTH = 176
+    BASE_HEIGHT = 132
+    REF_WIDTH = 480.0
+    REF_HEIGHT = 360.0
+
+    STATE_ALIASES = {
+        "idle_cheek": "idle_random",
+        "waving": "idle_random",
+        "jumping": "happy",
+        "failed": "remind",
+        "waiting": "sleeping",
+        "running": "working",
+        "review": "working",
+        "poke": "shy",
+    }
+
+    def __init__(self, package: PetPackageInfo, parent=None):
+        super().__init__(package, parent)
+        self._manifest = package.manifest_data or {}
+        self._root_dir = package.root_dir
+        self._state_configs: dict[str, dict] = {}
+        self._webp_paths: dict[str, list[str]] = {}
+        self._static_pixmaps: dict[str, QPixmap] = {}
+        self._peek_body_pixmaps: dict[str, QPixmap] = {}
+        self._peek_hands_pixmaps: dict[str, QPixmap] = {}
+        self._quotes: dict[str, list[str]] = {}
+        self._aligns: dict[str, str] = {}
+        self._tuck_px: dict[str, float] = {}
+        self._last_variant: dict[str, str] = {}
+        self._last_click_action: str | None = None
+
+        self._state = "idle"
+        self._default_state = "idle"
+        self._loop = True
+        self._remaining_loops = 1
+        self._return_to_idle = False
+        self._active_webp: str | None = None
+        self._is_dragging_pose = False
+        self._is_running = False
+        self._peek_reveal: float = 0.0
+        self._last_frame_no: int = -1
+        self._speed_percent: int = 100
+        self._state_chain: list[tuple[str, bool, bool, int]] = []
+        self._playback_gen: int = 0
+
+        self.particles = PetParticleSystem()
+
+        self._movie = QMovie(self)
+        self._movie.setCacheMode(QMovie.CacheNone)
+        self._movie.frameChanged.connect(self._on_movie_frame_changed)
+
+        self._peek_anim = QVariantAnimation(self)
+        self._peek_anim.setDuration(220)
+        self._peek_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._peek_anim.valueChanged.connect(self._on_peek_anim_value)
+
+        self._idle_random_timer = QTimer(self)
+        self._idle_random_timer.setSingleShot(True)
+        self._idle_random_timer.timeout.connect(self._trigger_idle_random_if_resting)
+
+        self._particle_timer = QTimer(self)
+        self._particle_timer.setInterval(40)
+        self._particle_timer.timeout.connect(self._on_particle_tick)
+
+        self._load_assets()
+
+    @property
+    def is_valid(self) -> bool:
+        return bool(self._webp_paths or self._static_pixmaps)
+
+    @property
+    def peek_reveal(self) -> float:
+        return self._peek_reveal
+
+    def supports_edge_peek(self) -> bool:
+        return ("peek" in self._peek_body_pixmaps or "peek" in self._static_pixmaps)
+
+    def uses_internal_peek(self) -> bool:
+        return "peek" in self._peek_body_pixmaps and "peek" in self._peek_hands_pixmaps
+
+    def get_drag_neck_ratio(self) -> tuple[float, float]:
+        # 480x360 画布中角色颈部衣领位于 (240, 190) -> (0.50, 0.53)
+        return (0.50, 0.53)
+
+    def get_edge_padding_ratios(self) -> tuple[float, float, float, float]:
+        # 480x360 画布中站立人物主体位于 x=[148..331], y=[73..304]
+        return (0.29, 0.18, 0.29, 0.14)
+
+    def target_size(self, scale_percent: int) -> QSize:
+        scale = max(0.6, min(1.8, scale_percent / 100.0))
+        return QSize(max(84, round(self.BASE_WIDTH * scale)), max(64, round(self.BASE_HEIGHT * scale)))
+
+    def _resolve_asset(self, rel_path: str | None) -> str | None:
+        if not rel_path:
+            return None
+        full = os.path.join(self._root_dir, rel_path)
+        return full if os.path.isfile(full) else None
+
+    def _load_assets(self) -> None:
+        states = self._manifest.get("states", [])
+        if not isinstance(states, list):
+            return
+        default_tuck = float(self._manifest.get("peekTuckPx", 82) or 82)
+        for item in states:
+            if not isinstance(item, dict):
+                continue
+            sid = item.get("id")
+            if not sid:
+                continue
+            self._state_configs[sid] = item
+            self._aligns[sid] = item.get("align", "center")
+            self._tuck_px[sid] = float(item.get("tuck_px", default_tuck) or default_tuck)
+            raw_quotes = item.get("quotes")
+            if isinstance(raw_quotes, list):
+                self._quotes[sid] = [str(q) for q in raw_quotes if str(q).strip()]
+
+            # 1) 动态 WebP 路径列表（支持单文件与多变体随机池）
+            variants: list[str] = []
+            raw_variants = item.get("variants")
+            if isinstance(raw_variants, list):
+                for rel in raw_variants:
+                    full = self._resolve_asset(rel)
+                    if full:
+                        variants.append(full)
+            single_webp = self._resolve_asset(item.get("webp"))
+            if single_webp and single_webp not in variants:
+                variants.append(single_webp)
+            if variants:
+                self._webp_paths[sid] = variants
+
+            # 2) 静态兜底图 / 封面图
+            png_path = self._resolve_asset(item.get("png"))
+            if png_path:
+                pix = QPixmap(png_path)
+                if not pix.isNull():
+                    self._static_pixmaps[sid] = pix
+
+            # 3) 双层固定手探头图层（body + hands）
+            body_path = self._resolve_asset(item.get("body_png"))
+            hands_path = self._resolve_asset(item.get("hands_png"))
+            if body_path and hands_path:
+                bpix = QPixmap(body_path)
+                hpix = QPixmap(hands_path)
+                if not bpix.isNull() and not hpix.isNull():
+                    self._peek_body_pixmaps[sid] = bpix
+                    self._peek_hands_pixmaps[sid] = hpix
+
+    def _resolve_state(self, state: str) -> str:
+        if state in self._webp_paths or state in self._peek_body_pixmaps or state in self._static_pixmaps:
+            return state
+        alias = self.STATE_ALIASES.get(state)
+        if alias and (alias in self._webp_paths or alias in self._peek_body_pixmaps or alias in self._static_pixmaps):
+            return alias
+        return "idle" if "idle" in self._webp_paths else next(iter(self._webp_paths or self._static_pixmaps), "idle")
+
+    def get_random_quote(self, state: str | None = None) -> str | None:
+        resolved = self._resolve_state(state or self._state)
+        pool = self._quotes.get(resolved) or self._quotes.get("idle") or []
+        return random.choice(pool) if pool else None
+
+    def _pick_variant_path(self, state: str) -> str | None:
+        paths = self._webp_paths.get(state) or []
+        if not paths:
+            return None
+        if len(paths) == 1:
+            return paths[0]
+        last = self._last_variant.get(state)
+        candidates = [p for p in paths if p != last] or paths
+        chosen = random.choice(candidates)
+        self._last_variant[state] = chosen
+        return chosen
+
+    def _schedule_idle_random(self) -> None:
+        self._idle_random_timer.stop()
+        if self._is_running and self._state == "idle" and self._default_state == "idle" and "idle_random" in self._webp_paths:
+            self._idle_random_timer.start(random.randint(22000, 36000))
+
+    def _trigger_idle_random_if_resting(self) -> None:
+        if not self._is_running or self._state != "idle" or self._default_state != "idle" or self._is_dragging_pose:
+            return
+        self.set_state("idle_random", force=True, loop=False, return_to_idle=True, loops=1)
+
+    def _load_movie_for_state(self, state: str, *, speed_percent: int = 100) -> None:
+        webp_path = self._pick_variant_path(state)
+        if not webp_path:
+            self._movie.stop()
+            self._active_webp = None
+            return
+        self._movie.stop()
+        self._movie.setFileName(webp_path)
+        self._speed_percent = max(50, int(speed_percent))
+        self._movie.setSpeed(self._speed_percent)
+        self._active_webp = webp_path
+        self._last_frame_no = -1
+        if self._movie.isValid():
+            self._movie.jumpToFrame(0)
+            if self._is_running:
+                self._movie.start()
+
+    def set_peek_hovered(self, hovered: bool, *, animate: bool = True) -> None:
+        target = 1.0 if hovered else 0.0
+        if self._peek_anim.state() == QVariantAnimation.Running:
+            self._peek_anim.stop()
+        if animate and self._is_running:
+            self._peek_anim.setStartValue(float(self._peek_reveal))
+            self._peek_anim.setEndValue(target)
+            self._peek_anim.start()
+        else:
+            self._peek_reveal = target
+            self.frame_updated.emit()
+
+    def _on_peek_anim_value(self, value) -> None:
+        try:
+            self._peek_reveal = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            pass
+        self.frame_updated.emit()
+
+    def start_default(self) -> None:
+        self._is_running = True
+        self.set_state(self._default_state, force=True, loop=True, return_to_idle=False)
+
+    def resume(self) -> None:
+        self._is_running = True
+        if self._state in ("peek", "peek_right"):
+            self._movie.stop()
+        else:
+            if self._active_webp and self._movie.isValid():
+                if self._movie.state() != QMovie.Running:
+                    self._movie.start()
+            else:
+                self._load_movie_for_state(self._state)
+            self._schedule_idle_random()
+        self.frame_updated.emit()
+
+    def stop(self) -> None:
+        self._is_running = False
+        self._idle_random_timer.stop()
+        self._particle_timer.stop()
+        if self._peek_anim.state() == QVariantAnimation.Running:
+            self._peek_anim.stop()
+        self._movie.stop()
+        self.particles.clear()
+
+    def _on_particle_tick(self) -> None:
+        self.particles.step(0.04)
+        if not self.particles.has_particles():
+            self._particle_timer.stop()
+        self.frame_updated.emit()
+
+    def _on_movie_frame_changed(self, frame_number: int) -> None:
+        total = self._movie.frameCount()
+        wrapped = (self._last_frame_no >= 0 and frame_number < self._last_frame_no) or (
+            total > 1 and frame_number >= total - 1
+        )
+        self._last_frame_no = frame_number
+        self.frame_updated.emit()
+
+        if not wrapped or not self._is_running:
+            return
+
+        if not self._loop:
+            self._remaining_loops -= 1
+            if self._remaining_loops <= 0:
+                gen = self._playback_gen
+                finished_state = self._state
+                QTimer.singleShot(0, lambda g=gen, st=finished_state: self._on_playback_ended(g, st))
+        elif self._state == "working_loop":
+            # 每轮正反打字循环结束后轻微变换节奏倍率（90% ~ 114%），避免长时间番茄钟显得机械
+            new_spd = random.randint(90, 114)
+            self._speed_percent = new_spd
+            self._movie.setSpeed(new_spd)
+        elif self._state == "drag_loop":
+            # 每轮正反悬空摆动循环结束后微调钟摆节奏（94% ~ 108%）
+            new_spd = random.randint(94, 108)
+            self._speed_percent = new_spd
+            self._movie.setSpeed(new_spd)
+        elif self._state == "sleeping" and len(self._webp_paths.get("sleeping", [])) > 1:
+            # 打瞌睡多版本循环播放时，每次播完无缝轮换另一版（v1 <-> v3）
+            QTimer.singleShot(0, self._rotate_sleeping_variant)
+
+    def _on_playback_ended(self, gen: int, finished_state: str) -> None:
+        if not self._is_running or gen != self._playback_gen or self._loop:
+            return
+        self.playback_finished.emit(finished_state)
+        if self._state_chain:
+            next_st, next_loop, next_ret, next_spd = self._state_chain.pop(0)
+            self.set_state(
+                next_st,
+                force=True,
+                loop=next_loop,
+                return_to_idle=next_ret,
+                loops=1,
+                speed_percent=next_spd,
+                _keep_chain=True,
+            )
+        elif self._return_to_idle:
+            self.set_state(self._default_state, force=True, loop=True, return_to_idle=False)
+        else:
+            self._movie.stop()
+
+    def _rotate_sleeping_variant(self) -> None:
+        if self._is_running and self._state == "sleeping" and self._loop:
+            self._load_movie_for_state("sleeping")
+
+    def set_state(
+        self,
+        state: str,
+        *,
+        force: bool = False,
+        loop: bool = True,
+        return_to_idle: bool = False,
+        loops: int = 1,
+        speed_percent: int = 100,
+        _keep_chain: bool = False,
+    ) -> str | None:
+        # 番茄钟进入专注时自动切分：working_enter（打开电脑）-> working_loop（持续敲键盘）
+        if (
+            state == "working"
+            and loop
+            and "working_enter" in self._webp_paths
+            and "working_loop" in self._webp_paths
+        ):
+            if self._state in ("working_enter", "working_loop"):
+                return self.get_random_quote("working")
+            else:
+                self._state_chain = [("working_loop", True, False, 100)]
+                return self.set_state(
+                    "working_enter",
+                    force=True,
+                    loop=False,
+                    return_to_idle=False,
+                    loops=1,
+                    speed_percent=100,
+                    _keep_chain=True,
+                )
+
+        resolved = self._resolve_state(state)
+        prev_state = self._state
+        if not force and resolved == self._state and self._active_webp is not None:
+            return self.get_random_quote(resolved)
+
+        if not _keep_chain:
+            self._state_chain.clear()
+
+        self._playback_gen += 1
+        self._idle_random_timer.stop()
+        self._state = resolved
+        self._loop = bool(loop)
+        self._return_to_idle = bool(return_to_idle)
+        # 动态视频每段完整演完 1 遍即可
+        single_play_states = (
+            "happy", "shy", "petting", "eating", "sleeping",
+            "working", "working_enter", "working_exit",
+            "drag_up", "drag_down", "idle_random", "remind",
+        )
+        self._remaining_loops = 1 if resolved in single_play_states else max(1, int(loops))
+
+        if resolved in ("peek", "peek_right"):
+            self._movie.stop()
+            self._active_webp = None
+            if prev_state != resolved:
+                self._peek_reveal = 0.0
+            self.frame_updated.emit()
+        else:
+            self._load_movie_for_state(resolved, speed_percent=speed_percent)
+            self._schedule_idle_random()
+            self.frame_updated.emit()
+
+        if resolved == "petting":
+            self.particles.burst("heart", count=3)
+            if not self._particle_timer.isActive():
+                self._particle_timer.start()
+        elif resolved == "happy":
+            self.particles.burst("star", count=4)
+            if not self._particle_timer.isActive():
+                self._particle_timer.start()
+
+        return self.get_random_quote(resolved)
+
+    def finish_working(self, *, then_happy: bool = False) -> None:
+        """先完整播放收电脑动画 (working_exit)，结束后再接开心跃动（番茄完成）或回到静息态（提前终止）。"""
+        self._state_chain.clear()
+        in_working = self._state in ("working", "working_enter", "working_loop")
+        if in_working and "working_exit" in self._webp_paths:
+            if then_happy:
+                self._state_chain = [("happy", False, True, 100)]
+                self.set_state(
+                    "working_exit",
+                    force=True,
+                    loop=False,
+                    return_to_idle=False,
+                    loops=1,
+                    speed_percent=100,
+                    _keep_chain=True,
+                )
+            else:
+                self.set_state(
+                    "working_exit",
+                    force=True,
+                    loop=False,
+                    return_to_idle=True,
+                    loops=1,
+                    speed_percent=100,
+                )
+        elif then_happy:
+            self.set_state("happy", force=True, loop=False, return_to_idle=True, loops=1)
+        else:
+            self.set_state(self._default_state, force=True, loop=True, return_to_idle=False)
+
+    def trigger_random_interaction(self) -> str | None:
+        pool = [s for s in ("shy", "happy", "idle_random") if s in self._webp_paths]
+        if not pool:
+            return self.get_random_quote(self._state)
+        candidates = [s for s in pool if s != self._last_click_action] or pool
+        chosen = random.choice(candidates)
+        self._last_click_action = chosen
+        return self.set_state(chosen, force=True, loop=False, return_to_idle=True, loops=1)
+
+    def on_drag_delta(self, dx: int) -> None:
+        if not self._is_dragging_pose:
+            self._is_dragging_pose = True
+            if "drag_up" in self._webp_paths and "drag_loop" in self._webp_paths:
+                self._state_chain = [("drag_loop", True, False, 100)]
+                self.set_state(
+                    "drag_up",
+                    force=True,
+                    loop=False,
+                    return_to_idle=False,
+                    loops=1,
+                    speed_percent=200,
+                    _keep_chain=True,
+                )
+            elif "drag" in self._webp_paths:
+                self.set_state("drag", force=True, loop=True, return_to_idle=False)
+
+    def on_drag_end(self, *, snapped_to_edge: bool = False) -> None:
+        if self._is_dragging_pose:
+            self._is_dragging_pose = False
+            self._state_chain.clear()
+            if snapped_to_edge:
+                return
+            if "drag_down" in self._webp_paths:
+                self.set_state(
+                    "drag_down",
+                    force=True,
+                    loop=False,
+                    return_to_idle=True,
+                    loops=1,
+                    speed_percent=125,
+                )
+            else:
+                self.set_state(self._default_state, force=True, loop=True, return_to_idle=False)
+
+    def _paint_two_layer_peek(self, painter: QPainter, rect, state_id: str, dpr: float) -> None:
+        body_pix = self._peek_body_pixmaps.get(state_id)
+        hands_pix = self._peek_hands_pixmaps.get(state_id)
+        if body_pix is None or hands_pix is None:
+            fallback = self._static_pixmaps.get(state_id)
+            if fallback is not None and not fallback.isNull():
+                painter.save()
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                painter.drawPixmap(rect, fallback)
+                painter.restore()
+            return
+
+        align = self._aligns.get(state_id, "left")
+        tuck_ref = self._tuck_px.get(state_id, 82.0)
+
+        # 按保持比例缩放至窗口高度，确保与站立态人物比例一致且边缘严格贴齐 0px
+        scale_factor = min(rect.width() / self.REF_WIDTH, rect.height() / self.REF_HEIGHT)
+        draw_w = self.REF_WIDTH * scale_factor
+        draw_h = self.REF_HEIGHT * scale_factor
+        draw_y = rect.top() + (rect.height() - draw_h) / 2.0
+
+        edge_bleed = 1.0
+        if align == "right":
+            base_x = rect.left() + rect.width() - draw_w + edge_bleed
+            tuck_dx = (tuck_ref * scale_factor) * (1.0 - self._peek_reveal)
+        else:
+            base_x = float(rect.left()) - edge_bleed
+            tuck_dx = -(tuck_ref * scale_factor) * (1.0 - self._peek_reveal)
+
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        # 第 1 层：探出/藏入的身体（平时藏得深，悬停平滑滑出，超出屏幕边自动裁剪）
+        body_rect = QRectF(base_x + tuck_dx, draw_y, draw_w, draw_h)
+        painter.drawPixmap(body_rect, body_pix, QRectF(body_pix.rect()))
+
+        # 第 2 层：固定在屏幕边缘的小手（始终钉死在 0px 屏幕边上，不随身体滑动）
+        hands_rect = QRectF(base_x, draw_y, draw_w, draw_h)
+        painter.drawPixmap(hands_rect, hands_pix, QRectF(hands_pix.rect()))
+
+        painter.restore()
+
+    def paint(self, painter: QPainter, rect, dpr: float = 1.0, scale_percent: int = 100) -> None:
+        if self._state in ("peek", "peek_right") and self.uses_internal_peek():
+            self._paint_two_layer_peek(painter, rect, self._state, dpr)
+            self.particles.paint(painter, rect, scale_percent=scale_percent)
+            return
+
+        frame_pix = self._movie.currentPixmap() if self._movie.isValid() else QPixmap()
+        if frame_pix.isNull():
+            frame_pix = self._static_pixmaps.get(self._state) or self._static_pixmaps.get("idle") or QPixmap()
+        if frame_pix.isNull():
+            return
+
+        scale_factor = min(rect.width() / max(1, frame_pix.width()), rect.height() / max(1, frame_pix.height()))
+        draw_w = frame_pix.width() * scale_factor
+        draw_h = frame_pix.height() * scale_factor
+        draw_x = rect.left() + (rect.width() - draw_w) / 2.0
+        draw_y = rect.top() + (rect.height() - draw_h) / 2.0
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.drawPixmap(QRectF(draw_x, draw_y, draw_w, draw_h), frame_pix, QRectF(frame_pix.rect()))
+        painter.restore()
+
+        self.particles.paint(painter, rect, scale_percent=scale_percent)
+
+
 def create_renderer_for_package(package: PetPackageInfo, parent=None) -> BasePetRenderer:
-    if package.kind == "moe_illust":
+    if package.kind == "live_webp":
+        renderer = LiveWebPRenderer(package, parent=parent)
+        if renderer.is_valid:
+            return renderer
+    elif package.kind == "moe_illust":
         renderer = MoeManifestRenderer(package, parent=parent)
         if renderer.is_valid:
             return renderer

@@ -22,9 +22,8 @@ a = Analysis(
     pathex=['src'],
     binaries=[],
     datas=[
-        ('pets/lu-siyu', 'pets/lu-siyu'),
-        ('pets/lu-siyu-moe/pet_manifest.json', 'pets/lu-siyu-moe'),
-        ('pets/lu-siyu-moe/assets', 'pets/lu-siyu-moe/assets'),
+        ('pets/lu-siyu-live/pet_manifest.json', 'pets/lu-siyu-live'),
+        ('pets/lu-siyu-live/assets', 'pets/lu-siyu-live/assets'),
         ('icon.png', '.'),
     ],
     hiddenimports=['keyboard', 'PySide6.QtSvg', 'PySide6.QtNetwork'],

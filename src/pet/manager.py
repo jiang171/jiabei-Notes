@@ -22,6 +22,7 @@ from pet.models import (
     is_late_night_sleep_window,
 )
 from pet.pet_widget import CollapsePetButton
+from pet.pomodoro_dialog import PomodoroCompleteDialog
 from pet.settings_panel import PetSettingsPanel
 from pet.status_dialog import PetStatusDialog
 from ui.common.icons import svg_icon
@@ -35,8 +36,8 @@ class PetManager(QObject):
     achievement_unlocked = Signal(object)
 
     PAT_AFFECTION_COOLDOWN_SEC = 8.0
-    IDLE_SLEEP_NORMAL_SEC = 300.0
-    IDLE_SLEEP_LATE_NIGHT_SEC = 90.0
+    IDLE_SLEEP_NORMAL_SEC = 600.0
+    IDLE_SLEEP_LATE_NIGHT_SEC = 300.0
 
     def __init__(self, main_window, data_manager, events):
         super().__init__(main_window)
@@ -50,6 +51,7 @@ class PetManager(QObject):
         self._status_dialog: PetStatusDialog | None = None
         self._tray_companion_action: QAction | None = None
         self._fallback_bubble: PetBubble | None = None
+        self._pomodoro_dialog: PomodoroCompleteDialog | None = None
 
         # 成长数据与冷却时间戳
         raw_stats = self.data_manager.get_setting("pet_stats", None)
@@ -60,6 +62,7 @@ class PetManager(QObject):
         self._has_greeted_session: bool = False
         self._last_time_greeting_ts: float = -600.0
         self._is_auto_sleeping: bool = False
+        self._pending_task_happy_count: int = 0
 
         # 25 分钟专注番茄钟
         self._pomodoro_remaining_sec: int = 0
@@ -100,12 +103,8 @@ class PetManager(QObject):
         return self.packages
 
     def get_avatar_mode(self) -> str:
-        """默认优先使用 lu-siyu-moe；若用户曾保存过旧配置则严格尊重原设置。"""
-        default_mode = (
-            "lu-siyu-moe"
-            if "lu-siyu-moe" in self.packages
-            else ("codex_pet" if "codex_pet" in self.packages else "jiabei")
-        )
+        """默认优先使用 lu-siyu-live；若已保存有效配置（如 jiabei）则尊重该设置，旧版失效 ID 自动回退至当前版本。"""
+        default_mode = "lu-siyu-live" if "lu-siyu-live" in self.packages else "jiabei"
         saved = self.data_manager.get_setting("collapse_avatar", None)
         if isinstance(saved, str) and saved in self.packages:
             return saved
@@ -116,14 +115,12 @@ class PetManager(QObject):
         return self.packages.get(mode) or self.packages["jiabei"]
 
     def get_companion_package(self) -> PetPackageInfo:
-        """常驻陪伴窗优先使用当前选中的形象；若当前选的是纯文字徽章，则自动选用可爱的角色立绘/精灵包。"""
+        """常驻陪伴窗优先使用当前选中的形象；若当前选的是纯文字徽章，则自动选用动态桌宠包。"""
         pkg = self.get_active_package()
         if pkg.kind != "badge":
             return pkg
-        if "lu-siyu-moe" in self.packages:
-            return self.packages["lu-siyu-moe"]
-        if "codex_pet" in self.packages:
-            return self.packages["codex_pet"]
+        if "lu-siyu-live" in self.packages:
+            return self.packages["lu-siyu-live"]
         return pkg
 
     def set_avatar_mode(self, mode: str) -> None:
@@ -177,40 +174,13 @@ class PetManager(QObject):
         if getattr(self.main_window, "is_collapsed", False) and self.collapse_button is not None:
             self.collapse_button.apply_edge_snap()
 
-    def is_focus_mode(self) -> bool:
-        return bool(self.data_manager.get_setting("pet_focus_mode", False))
-
-    def set_focus_mode(self, enabled: bool) -> None:
-        enabled = bool(enabled)
-        self.data_manager.set_setting("pet_focus_mode", enabled)
-        if enabled:
-            self.notify_user_activity(wake_quote=False)
-        self._sync_all_resting_poses()
-        host = self._get_visible_host()
-        if host is not None:
-            if enabled:
-                host.trigger_state(
-                    "working",
-                    loop=True,
-                    return_to_idle=False,
-                    custom_quote="专注陪伴模式已开启！思妤抱好笔记本陪你安心办公～",
-                )
-            else:
-                resting = self.get_resting_state(host.edge_controller.peek_side)
-                host.trigger_state(
-                    resting,
-                    loop=True,
-                    return_to_idle=False,
-                    custom_quote="呼～先合上电脑放松一下肩膀吧～",
-                )
-
     def get_resting_state(self, edge_side: str | None = None) -> str:
         if self.is_edge_peek_enabled():
             if edge_side == "left":
                 return "peek"
             if edge_side == "right":
                 return "peek_right"
-        if self.is_focus_mode() or self.is_pomodoro_active():
+        if self.is_pomodoro_active():
             return "working"
         return "idle"
 
@@ -253,8 +223,11 @@ class PetManager(QObject):
         is_expanded_visible = self._is_memo_expanded_and_visible()
         should_show_companion = self.is_companion_enabled() and not is_collapsed and not is_expanded_visible
         self._ensure_companion_visible(should_show_companion)
-        if should_show_companion and not self._has_greeted_session:
-            QTimer.singleShot(280, self._deliver_initial_greeting_if_visible)
+        if should_show_companion:
+            if self._pending_task_happy_count > 0:
+                QTimer.singleShot(120, self.consume_pending_celebration)
+            elif not self._has_greeted_session:
+                QTimer.singleShot(280, self._deliver_initial_greeting_if_visible)
 
     def _ensure_companion_visible(self, visible: bool) -> None:
         if visible:
@@ -431,7 +404,7 @@ class PetManager(QObject):
         return gained
 
     def handle_feed(self, *, host=None, now: float | None = None) -> int:
-        """触发投喂栗子蛋糕：切换 eating 姿态 + 音符粒子 + 好感度 +3，连续投喂带饱腹趣味反馈。"""
+        """触发投喂蛋糕：切换 eating 姿态 + 音符粒子 + 好感度 +3，连续投喂带饱腹趣味反馈。"""
         ts = time.monotonic() if now is None else float(now)
         self.notify_user_activity(wake_quote=False)
 
@@ -449,12 +422,12 @@ class PetManager(QObject):
 
         if target is not None:
             if is_stuffed:
-                quote = f"唔姆～脸颊已经塞得圆滚滚啦，不过你喂的栗子蛋糕永远吃不腻！（好感度 +{gained}）"
+                quote = f"唔姆～脸颊已经塞得圆滚滚啦，不过你喂的小蛋糕永远吃不腻！（好感度 +{gained}）"
             else:
                 raw_q = None
                 if target.renderer is not None and hasattr(target.renderer, "get_random_quote"):
                     raw_q = target.renderer.get_random_quote("eating")
-                base = raw_q or "哇！是我最喜欢的栗子蛋糕，谢谢投喂～"
+                base = raw_q or "哇！是我最喜欢的小蛋糕，谢谢投喂～"
                 quote = f"{base}（好感度 +{gained}）"
 
             target.trigger_state(
@@ -525,24 +498,27 @@ class PetManager(QObject):
     def cancel_pomodoro(self) -> None:
         self._pomodoro_timer.stop()
         self._pomodoro_remaining_sec = 0
-        self._sync_all_resting_poses()
         target = self._get_visible_host()
-        if target is not None:
+        if target is not None and target.renderer is not None:
             resting = self.get_resting_state(target.edge_controller.peek_side)
-            target.trigger_state(
-                resting,
-                loop=True,
-                return_to_idle=False,
-                custom_quote="本次番茄专注已结束，整理好心情随时再出发吧～",
-            )
+            target.renderer.set_default_state(resting)
+            target.renderer.finish_working(then_happy=False)
+            if target.isVisible():
+                target.show_bubble("本次番茄专注已结束，先收好电脑休息一下吧～")
+        else:
+            self._sync_all_resting_poses()
 
     def _on_pomodoro_tick(self) -> None:
+        if not self.is_pomodoro_active():
+            return
         if self._pomodoro_remaining_sec <= 1:
             self._complete_pomodoro()
             return
         self._pomodoro_remaining_sec -= 1
 
     def _complete_pomodoro(self) -> None:
+        if not self.is_pomodoro_active():
+            return
         self._pomodoro_timer.stop()
         self._pomodoro_remaining_sec = 0
         self.notify_user_activity(wake_quote=False)
@@ -550,21 +526,18 @@ class PetManager(QObject):
         self._stats.focus_sessions += 1
         self._stats.affection += 10
         self._save_stats()
-        self._sync_all_resting_poses()
 
         target = self._get_visible_host()
         finish_msg = "25 分钟番茄专注圆满完成！好感度 +10，快起身喝口水、远眺放松一下吧～"
-        if target is not None:
-            target.trigger_state(
-                "happy",
-                loop=False,
-                return_to_idle=True,
-                loops=3,
-                custom_quote=finish_msg,
-                bubble_kind="pomodoro",
-                force_bubble=True,
-            )
+        if target is not None and target.renderer is not None:
+            resting = self.get_resting_state(target.edge_controller.peek_side)
+            target.renderer.set_default_state(resting)
+            # 先完整演完收电脑动画（working_exit），再衔接开心跃动（happy），不打断收电脑动作
+            target.renderer.finish_working(then_happy=True)
+            if target.isVisible():
+                target.show_bubble(finish_msg, kind="pomodoro", force=True)
         else:
+            self._sync_all_resting_poses()
             self._show_important_bubble(finish_msg, kind="pomodoro")
 
         # 检查专注与等级成就（若同时解锁成就，稍后或合并提示）
@@ -579,6 +552,10 @@ class PetManager(QObject):
                 kind="achievement",
                 host=target,
             )
+
+        if self._pomodoro_dialog is None:
+            self._pomodoro_dialog = PomodoroCompleteDialog()
+        self._pomodoro_dialog.show_reminder()
 
     # ==================== 时间感知问候与闲置打瞌睡 ====================
     @property
@@ -611,14 +588,20 @@ class PetManager(QObject):
     def _on_idle_check_tick(self) -> None:
         self.check_idle_sleep()
 
+    def on_renderer_playback_finished(self, state: str) -> None:
+        """一次性动作播完后的状态同步（如打瞌睡播完 1 遍自动醒来并重新计闲置时长）。"""
+        if state == "sleeping" and self._is_auto_sleeping:
+            self._is_auto_sleeping = False
+            self._last_interaction_ts = time.monotonic()
+
     def check_idle_sleep(
         self,
         *,
         now_dt: datetime | None = None,
         idle_seconds: float | None = None,
     ) -> bool:
-        """检查闲置时长并在满足条件时自动切入 sleeping 打瞌睡态。"""
-        if self._is_auto_sleeping or self.is_focus_mode() or self.is_pomodoro_active():
+        """检查闲置时长并在满足条件时自动播放一次 sleeping 打瞌睡动画（白天 10 分钟 / 深夜 5 分钟）。"""
+        if self._is_auto_sleeping or self.is_pomodoro_active():
             return False
 
         elapsed = (
@@ -637,12 +620,20 @@ class PetManager(QObject):
         target = self._get_visible_host()
         if target is None:
             return False
+        renderer = target.renderer
+        if renderer is not None and (
+            renderer.state in ("peek", "peek_right")
+            or renderer.default_state in ("peek", "peek_right")
+        ):
+            return False
 
         self._is_auto_sleeping = True
+        self._last_interaction_ts = time.monotonic()
         target.trigger_state(
             "sleeping",
-            loop=True,
-            return_to_idle=False,
+            loop=False,
+            return_to_idle=True,
+            loops=1,
         )
         return True
 
@@ -670,13 +661,8 @@ class PetManager(QObject):
         pat_action = menu.addAction(svg_icon("heart", "#8B5A2B", 14), "摸摸头")
         pat_action.triggered.connect(lambda: self.handle_headpat(from_menu=True, host=parent_widget))
 
-        feed_action = menu.addAction(svg_icon("coffee", "#8B5A2B", 14), "投喂栗子蛋糕")
+        feed_action = menu.addAction(svg_icon("coffee", "#8B5A2B", 14), "投喂蛋糕")
         feed_action.triggered.connect(lambda: self.handle_feed(host=parent_widget))
-
-        focus_action = menu.addAction(svg_icon("laptop", "#7A5A42", 14), "专注陪伴模式")
-        focus_action.setCheckable(True)
-        focus_action.setChecked(self.is_focus_mode())
-        focus_action.toggled.connect(self.set_focus_mode)
 
         if self.is_pomodoro_active():
             rem_min = max(1, math.ceil(self._pomodoro_remaining_sec / 60.0))
@@ -720,6 +706,27 @@ class PetManager(QObject):
         handbook_action.triggered.connect(lambda: self.open_status_dialog())
         menu.addAction(handbook_action)
 
+    def consume_pending_celebration(self, host=None) -> bool:
+        """若用户在展开备忘录时勾选完成了任务，在折叠或最小化显现桌宠时补播一次开心跃动。"""
+        if self._pending_task_happy_count <= 0:
+            return False
+        target = self._get_visible_host(host)
+        if target is None or not target.isVisible():
+            return False
+        count = self._pending_task_happy_count
+        self._pending_task_happy_count = 0
+        custom = None
+        if count > 1:
+            custom = f"耶！刚刚一口气完成了 {count} 项待办，你超棒的！"
+        target.trigger_state(
+            "happy",
+            loop=False,
+            return_to_idle=True,
+            loops=1,
+            custom_quote=custom,
+        )
+        return True
+
     # ==================== 领域事件联动响应 ====================
     def _on_memo_collapsed_changed(self, is_collapsed: bool) -> None:
         if is_collapsed:
@@ -727,7 +734,9 @@ class PetManager(QObject):
             if self.companion_window is not None and self.companion_window.isVisible():
                 self.companion_window.stop_animations()
                 self.companion_window.hide()
-            if not self._has_greeted_session:
+            if self._pending_task_happy_count > 0:
+                QTimer.singleShot(300, self.consume_pending_celebration)
+            elif not self._has_greeted_session:
                 QTimer.singleShot(320, self._deliver_initial_greeting_if_visible)
         else:
             # 点开/展开备忘录时，虚拟形象隐藏
@@ -742,10 +751,6 @@ class PetManager(QObject):
         self._save_stats()
         self._check_and_announce_achievements(announce=True)
 
-        target = self._get_visible_host()
-        if target is not None and target.isVisible():
-            target.trigger_event_state("working", loops=2)
-
     def _on_task_completed(self, _task: dict) -> None:
         self.notify_user_activity(wake_quote=False)
         self._stats.tasks_cheered += 1
@@ -756,9 +761,12 @@ class PetManager(QObject):
         unlocked = self._check_and_announce_achievements(host=target, announce=False)
         if target is not None and target.isVisible():
             if unlocked:
-                target.trigger_state("happy", loop=False, return_to_idle=True, loops=2, suppress_quote=True)
+                target.trigger_state("happy", loop=False, return_to_idle=True, loops=1, suppress_quote=True)
             else:
-                target.trigger_event_state("happy", loops=2)
+                target.trigger_event_state("happy", loops=1)
+        else:
+            # 展开备忘录勾选完成任务时桌宠隐藏，待最小化或折叠显身时立即补播开心跃动
+            self._pending_task_happy_count += 1
 
         if unlocked:
             titles = "、".join(f"「{a.title}」" for a in unlocked)
@@ -796,3 +804,8 @@ class PetManager(QObject):
         if self._fallback_bubble is not None:
             self._fallback_bubble.dispose()
             self._fallback_bubble = None
+
+        if self._pomodoro_dialog is not None:
+            self._pomodoro_dialog.close()
+            self._pomodoro_dialog.deleteLater()
+            self._pomodoro_dialog = None
